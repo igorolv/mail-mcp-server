@@ -212,8 +212,8 @@ Either command is what an MCP client should launch: the command is `jbang` and t
 ## Docker
 
 The image `ghcr.io/igorolv/mail-mcp-server` includes Java and pandoc, and is published with every
-release. Mount the directory holding `connections.json` at `/data`; the server also keeps the local
-mail copy, index and logs there:
+release. Put `connections.json` in `~/.mail-mcp-server` on the host before running the container.
+Mount that directory at `/data`; the server also keeps the local mail copy, index and logs there:
 
 ```powershell
 docker run -i --rm -v "$HOME\.mail-mcp-server:/data" ghcr.io/igorolv/mail-mcp-server:latest
@@ -227,11 +227,35 @@ transport. The jar remains the recommended way to run the server on Windows. In 
   the file readable only by you ([Passwords](connections.md#passwords)).
 - **File permissions on Linux:** the server runs as user 10001. Add
   `--user "$(id -u):$(id -g)"` so that it can write to a directory you own.
-- **Mail hosts** must be reachable from inside the container, including through your VPN.
+- **Mail hosts** must be reachable from inside the container, including through your VPN: use the
+  VPN address rather than `localhost`.
 - **Commands** take the same arguments after the image name, for example `mail-sync work`. Keep the
   mount and `-i`. `gmail-oauth` opens a browser on your machine, so run it with the jar instead.
 
-To build the image locally:
+To build and run the local image from this checkout, use Docker Compose 2.24 or newer:
+
+```powershell
+docker compose build
+docker compose run --rm -T mail-mcp-server
+```
+
+Compose mounts `~/.mail-mcp-server` at `/data`. Set `MAIL_MCP_HOST_DATA_DIR` to use another host
+directory. If `connections.json` references environment variables, put them in a local `.env` file
+next to `compose.yaml` (git ignores it). With `docker run`, pass `--env-file /path/to/mail.env` or
+`-e VARIABLE` before the image name. The host data directory must be writable by the container user
+(UID 10001).
+
+An MCP client can launch either command. Keep `-i` for `docker run` and `-T` for Compose so the
+client exchanges JSON-RPC over stdio without a pseudo-terminal. For example, Codex can launch the
+local Compose service from any working directory with this configuration:
+
+```toml
+[mcp_servers.mail]
+command = "docker"
+args = ["compose", "-f", "C:/git/mail-mcp-server/compose.yaml", "run", "--rm", "-T", "mail-mcp-server"]
+```
+
+To build the image without Compose:
 
 ```powershell
 docker build -t mail-mcp-server .

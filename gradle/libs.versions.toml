@@ -1,7 +1,7 @@
 [versions]
-# Spring AI 2.1 line is a deliberate choice (docs/plan.md, decision P6); move to 2.1.0 when released.
-spring-boot = "4.2.0-RC1"
-spring-ai = "2.1.0-RC1"
+# Spring AI 2.1 line is a deliberate choice (docs/decisions.md, decision P6).
+spring-boot = "4.2.0"
+spring-ai = "2.1.0"
 # NTLM is deprecated in HttpClient 5 and must be registered explicitly; re-check the EWS transport
 # tests on every upgrade (docs/ews-source-agent.md).
 httpclient5 = "5.6.5"

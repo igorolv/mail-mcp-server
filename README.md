@@ -211,7 +211,7 @@ skipped when it is not installed.
 ## Stack
 
 - Java 25, Gradle 9 with a version catalog
-- Spring Boot `4.2.0-RC1`, Spring AI `2.1.0-RC1` MCP server (stdio)
+- Spring Boot `4.2.0`, Spring AI `2.1.0` MCP server (stdio)
 - Apache HttpClient 5.6.5 (EWS with NTLM), StAX for SOAP
 - Eclipse Angus Mail 2.0.5 (IMAP and MIME parsing)
 - Apache Lucene 10.5.2 (index, Russian and English analysis, highlighting)

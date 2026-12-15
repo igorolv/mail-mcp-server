@@ -1,0 +1,15 @@
+services:
+  mail-mcp-server:
+    image: mail-mcp-server:local
+    build: .
+    stdin_open: true
+    tty: false
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - type: bind
+        source: ${MAIL_MCP_HOST_DATA_DIR:-${HOME:-${USERPROFILE}}/.mail-mcp-server}
+        target: /data
+        bind:
+          create_host_path: false

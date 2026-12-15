@@ -10,3 +10,6 @@ build/
 *.iml
 .vscode/
 out/
+
+# Local environment variables for Docker Compose
+.env

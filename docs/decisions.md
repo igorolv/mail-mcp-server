@@ -36,7 +36,7 @@ in section 3.
 | 2026-10-24 | П3. IMAP through Angus Mail: Mail.ru uses an app password; Gmail uses an app password or OAuth2 (since 2026-10-25) | One source for both mailboxes |
 | 2026-10-24 | П4. Read-only at protocol level; IMAP `CLOSE` is allowed (2026-10-25) | Other servers' "read-only" implementations sometimes write flags; `CLOSE` after `EXAMINE` deletes nothing |
 | 2026-10-24 | П5. Copy and adapt sibling project code, citing the project and commit | A shared library is premature |
-| 2026-10-24 | П6. Java 25, Spring Boot `4.2.0-RC1`, Spring AI `2.1.0-RC1`; move to `2.1.0` when released | The 2.1 line was chosen deliberately |
+| 2026-10-24 | П6. Java 25, Spring Boot `4.2.0`, Spring AI `2.1.0` (moved from RC1 on 2026-12-15) | The 2.1 line was chosen deliberately |
 | 2026-10-24 | П7. Short cards in lists and search; message and attachment content through separate, chunked calls | An approach from the best servers studied (RT-01) |
 | 2026-10-24 | П9. Search: Lucene 10.x, `RussianAnalyzer`, a separate English field, unstemmed fields for addresses and filenames | SQLite FTS5 has no Russian stemmer (RT-06) |
 | 2026-10-24 | П12. Embeddings are outside the MVP; deferred until real semantic search misses (2026-10-27) | BM25 is enough to start (RT-07); the agent can rephrase queries itself and vectors are costly |

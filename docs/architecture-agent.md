@@ -52,8 +52,8 @@ existing shared analyzer and omit the `wordForms` commit entry.
 ## Tech stack and version sources
 
 - **Java 25** toolchain (`build.gradle.kts`).
-- **Spring Boot `4.2.0-RC1`**, **Spring AI `2.1.0-RC1`** MCP server (stdio) — decision П6; move to
-  `2.1.0` when released. MCP Java SDK 2.1.0, Jackson 3 (`tools.jackson`) come transitively.
+- **Spring Boot `4.2.0`**, **Spring AI `2.1.0`** MCP server (stdio) — decision П6.
+  MCP Java SDK 2.1.0, Jackson 3 (`tools.jackson`) come transitively.
 - **Apache HttpClient 5.6.5** classic — EWS transport with explicitly registered NTLM (П1).
 - **Eclipse Angus Mail 2.0.5**, **Jakarta Mail API 2.1.5** — IMAP with implicit TLS (П3); also the
   MIME parser (`docs/mime-agent.md`).
