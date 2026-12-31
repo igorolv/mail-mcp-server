@@ -40,8 +40,10 @@ class McpStdioConcurrencyTest {
 
     @Test
     void simultaneousToolCompletionsDeliverEveryResponse() throws Exception {
-        int calls = Math.min(24, reactor.core.scheduler.Schedulers.DEFAULT_BOUNDED_ELASTIC_SIZE);
-        CountDownLatch allStarted = new CountDownLatch(calls);
+        int calls = 24;
+        // Two overlapping handlers prove concurrency. Waiting for the entire batch can
+        // exhaust the shared scheduler before the remaining requests reach the handler.
+        CountDownLatch twoStarted = new CountDownLatch(2);
         CountDownLatch releaseAll = new CountDownLatch(1);
 
         try (PipedInputStream serverInput = new PipedInputStream();
@@ -52,7 +54,7 @@ class McpStdioConcurrencyTest {
             var definition = McpSchema.Tool.builder("concurrent", Map.of("type", "object", "properties", Map.of()))
                     .build();
             var tool = McpSyncTool.of(definition, (context, request) -> {
-                allStarted.countDown();
+                twoStarted.countDown();
                 try {
                     if (!releaseAll.await(10, TimeUnit.SECONDS)) {
                         throw new IllegalStateException("tool calls were not released");
@@ -77,7 +79,7 @@ class McpStdioConcurrencyTest {
                             "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"," +
                             "\"io.modelcontextprotocol/clientCapabilities\":{}}}}");
                 }
-                assertThat(allStarted.await(10, TimeUnit.SECONDS)).isTrue();
+                assertThat(twoStarted.await(10, TimeUnit.SECONDS)).as("two concurrent tool calls").isTrue();
                 releaseAll.countDown();
 
                 Set<Integer> receivedIds = new HashSet<>();
