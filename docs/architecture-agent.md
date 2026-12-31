@@ -21,7 +21,10 @@ boundaries are in `docs/decisions.md`.
 
 ## Transport and execution
 
-`spring.main.web-application-type: none` keeps the server on stdio only. `System.out` is the
+`TransportSettings` runs after Spring loads configuration, via `META-INF/spring.factories`.
+It selects web application type `none` for stdio or `servlet` for HTTP and sets the stdio
+switch accordingly. A disabled MCP server never starts the web listener. The transport
+does not override the protocol revision. `System.out` is the
 JSON-RPC channel; use SLF4J instead. `logback-spring.xml` has only `FILE` and `STDERR` appenders,
 and the HttpClient `headers`/`wire` loggers are `OFF` because they would print `Authorization`
 headers. Both logging configurations keep the Angus/Jakarta Mail loggers off and log only errors
@@ -29,7 +32,12 @@ from PDFBox, FontBox, the POI Word 97-2003 and Visio parsers and POI's `POIDocum
 about damaged but readable files or a missing optional summary stream, and Word's
 unsupported-field warnings quote document text.
 
-`application.yml` selects Spring AI's `MODERN` server and the SDK's `StdioMcpTransport`.
+`application.yml` selects Spring AI's `MODERN` server with the SDK's `StdioMcpTransport`
+or Spring AI's WebMVC router on embedded Tomcat. `HttpTransportConfig` registers a servlet
+filter ahead of MCP dispatch for every route. `HttpRequestGuard` checks the bound address
+from Boot's `ServerProperties` at startup and validates requests for either revision.
+See [HTTP access](security.md#http-access) for the policy. The three transport classes
+are adapted from `C:\git\jdbc-mcp-server` at `c3f975b`.
 The synchronous annotated tools run concurrently. Each request carries its own protocol
 metadata. See [protocol compatibility](clients.md#protocol-compatibility) for client settings.
 `JsonConfig.mcpServerJsonMapper` preserves explicit null map entries when the SDK's
@@ -38,10 +46,11 @@ metadata. See [protocol compatibility](clients.md#protocol-compatibility) for cl
 response arrives exactly once. `McpStdioServerTest` exercises discovery and all ten tools,
 matches concurrent replies by ID and checks text against structured results. Its synthetic
 rejected sign-in makes `sync` return before opening a mail source.
+`McpHttpServerTest` uses the same fixtures over loopback HTTP with stdin closed.
 
 The non-server modes are `gmail-oauth`, `mail-sync`, `mail-reprocess`
 and `mail-reindex`, plus offline `mail-analyze`: `MailMcpServerApplication.main`
-dispatches to their commands before Spring starts, so the stdio transport is never opened.
+dispatches to their commands before Spring starts, so neither MCP transport opens.
 The four mail/OAuth commands select `logback-cli.xml` (stderr only) through the `logback.configurationFile`
 system property. `mail-sync` runs synchronously and prints progress; MCP `sync` starts a daemon
 platform thread through `SyncService` and returns at once.
@@ -57,7 +66,7 @@ existing shared analyzer and omit the `wordForms` commit entry.
 ## Tech stack and version sources
 
 - **Java 25** toolchain (`build.gradle.kts`).
-- **Spring Boot `4.2.0`**, **Spring AI `2.1.1`** MCP server (stdio) — decision П6.
+- **Spring Boot `4.2.0`**, **Spring AI `2.1.1`** MCP server (stdio and WebMVC) — decision П6.
   MCP Java SDK 2.2.1, Jackson 3 (`tools.jackson`) come transitively.
 - **Apache HttpClient 5.6.5** classic — EWS transport with explicitly registered NTLM (П1).
 - **Eclipse Angus Mail 2.0.5**, **Jakarta Mail API 2.1.5** — IMAP with implicit TLS (П3); also the
@@ -92,7 +101,7 @@ index/ ──► store/                              (reconciliation)
 connections/ ──► source/                        (builds lazy MailSource session factories)
 model/   — shared disk and catalog records
 api/     — MCP wire records returned by tools
-config/  — Spring configuration, properties, MCP customizer
+config/  — Spring configuration, properties, MCP transport and HTTP checks
 cli/ ──► sync/, connections/, source/, store/, index/  (user-run commands without Spring)
 ```
 
@@ -101,7 +110,7 @@ cli/ ──► sync/, connections/, source/, store/, index/  (user-run commands 
 | Package | Responsibility | What goes here |
 |---|---|---|
 | `MailMcpServerApplication` | Entry point. Empty apart from command dispatch. | Nothing else. |
-| `config/` | Spring wiring. | `MailMcpProperties` (`mail-mcp.*`), `ConnectionsConfig` (loader + registry beans), `JsonConfig`, `SyncConfig` (`SyncService` with `Pandoc::locate`). |
+| `config/` | Spring wiring. | `MailMcpProperties` (`mail-mcp.*`), `ConnectionsConfig` (loader + registry beans), `JsonConfig`, `SyncConfig` (`SyncService` with `Pandoc::locate`), `TransportSettings`, `HttpTransportConfig`, `HttpRequestGuard`. |
 | `connections/` | The connections file and the registry. | `ConnectionsFile` (JSON shape), `ConnectionsLoader`, `ConnectionDefinition`, `EnvironmentPlaceholders`, `Secret` (literal, `WindowsCredential` or `PasswordCommand`, asked for only at sign-in), `SecretUnavailableException`, `ConnectionType`, `AuthKind`, `ConnectionRegistry`, `MailConnection`, `MailConnectionFactory`. `MailConnection.openSource()` supplies a fresh lazy IMAP or EWS session, owned by its caller. |
 | `source/` (root) | Common mailbox session contract. | `MailSource`, `RemoteFolder`, `FolderChanges`, `RemoteMessageInfo`, `Downloaded`, `MessageUnavailableException` (GONE/TOO_LARGE leaves the session usable). |
 | `source/ews/` | Read-only EWS source and thin client. | `EwsMailSource`, `EwsClient`, `EwsOperation` (allow-list), `EwsXml` (envelope, parser settings), `EwsResponseReader` (StAX), `EwsTransport` + `HttpClient5EwsTransport`, result records (`EwsFolderNode`, `EwsFolderPage`, `EwsSyncPage`), `Ews*Exception`. See `docs/ews-source-agent.md`. |

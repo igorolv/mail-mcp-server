@@ -47,11 +47,17 @@ a child JVM and talks JSON-RPC over its stdin/stdout. `ImapClientTest` uses a pl
 IMAP endpoint; production always uses verified implicit TLS. Do not add tests that sign in to a real
 mailbox (`AGENTS.md`, invariant 3).
 
-To smoke-test the server without an MCP client: run `java -jar build\libs\mail-mcp-server.jar`;
+To smoke-test the default stdio server without an MCP client: run `java -jar build\libs\mail-mcp-server.jar`;
 it waits for JSON-RPC on stdin. Logs go to stderr and to
 `<data-dir>\logs\mail-mcp-server.log`.
 
 ## Server settings
+
+Transport settings apply only when Spring starts. `TransportSettings` reads
+`MAIL_MCP_TRANSPORT` via `mail-mcp.transport`. Boot binds the HTTP address and port
+through `server.*`, and `HttpTransportConfig.HttpProperties` binds the token and allow
+lists through `mail-mcp.http.*`. The user-run commands ignore these settings.
+See [client settings](clients.md#environment-variables) for all transport variables.
 
 Bound from `mail-mcp.*` in `application.yml` into `config/MailMcpProperties`:
 

@@ -19,6 +19,7 @@ repositories {
 dependencies {
     implementation(libs.spring.boot.starter)
     implementation(libs.spring.ai.mcp.server)
+    implementation(libs.spring.ai.mcp.server.webmvc)
     implementation(libs.httpclient5)
     implementation(libs.angus.mail)
     implementation(libs.jakarta.mail)

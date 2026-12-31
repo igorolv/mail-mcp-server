@@ -39,7 +39,7 @@ issues; the user moves the ones taken into a version to section 4.
 
 ## 1. Idea
 
-A local stdio MCP server through which an AI agent (Claude Code, opencode, Codex, etc.) reads
+A local MCP server (stdio or Streamable HTTP) through which an AI agent (Claude Code, opencode, Codex, etc.) reads
 several mailboxes: corporate Exchange over EWS, Mail.ru and Gmail over IMAP. The server:
 
 - downloads messages unchanged (`.eml`);
@@ -154,7 +154,7 @@ MCP tools: folders.json, sync-status.json, index and message directories; no net
 
 | Topic | Document |
 |---|---|
-| Packages, layers, stack, stdio transport | `docs/architecture-agent.md` |
+| Packages, layers, stack, MCP transports | `docs/architecture-agent.md` |
 | Message directories, `meta.json`, `folders.json`, index, write order, sync, moves, flags, reconciliation | `docs/storage-agent.md` |
 | MIME parsing, attachments and their names, containers, pandoc, attachment text | `docs/mime-agent.md` |
 | Tools, arguments and limits, search, conversations, copies, `sync-status.json`, single writer | `docs/tools-agent.md` |
@@ -173,8 +173,8 @@ Status: ⬜ not started · 🔨 in progress. Size: S — hours, M — a brief fo
 briefs. When work starts, mark the item 🔨 and write a brief in `docs/impl-tasks/`.
 Remove accepted items from the table: completed behavior is described in engineering and user
 documents, pending real-mail checks in section 2, history in git. Numbers are never reused;
-completed: Д1–Д12, Д17, Д18, Д21, Д22, Д24, Д25, Д26, Д28, Д29, Д30, Д31, Д32, Д33, Д34, Д37, Д40; next available:
-Д41.
+completed: Д1–Д12, Д17, Д18, Д21, Д22, Д24, Д25, Д26, Д28, Д29, Д30, Д31, Д32, Д33, Д34, Д37, Д40, Д41; next available:
+Д42.
 
 | ID | Improvement | Scope | Source | Size | Status |
 |---|---|---|---|---|---|

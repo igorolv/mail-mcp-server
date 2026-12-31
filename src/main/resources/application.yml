@@ -13,6 +13,11 @@ spring:
 # Top-level server data directory — all local storage is rooted here. Each connection gets its own
 # directory <data-dir>/<connection>/; the shared log is written under <data-dir>/logs/.
 mail-mcp:
+  transport: ${MAIL_MCP_TRANSPORT:stdio}
+  http:
+    token: ${MAIL_MCP_HTTP_TOKEN:}
+    allowed-hosts: ${MAIL_MCP_HTTP_ALLOWED_HOSTS:}
+    allowed-origins: ${MAIL_MCP_HTTP_ALLOWED_ORIGINS:}
   data-dir: ${MAIL_MCP_DATA_DIR:${user.home}/.mail-mcp-server}
   # JSON file describing the named mailboxes this server serves — the only place mail servers,
   # credentials and per-connection settings are configured. Defaults to <data-dir>/connections.json.
@@ -22,3 +27,7 @@ mail-mcp:
   redact-secrets: ${MAIL_MCP_REDACT_SECRETS:false}
   # Optional user word groups; a missing file leaves analysis unchanged.
   word-forms-file: ${MAIL_MCP_WORD_FORMS_FILE:}
+
+server:
+  address: ${MAIL_MCP_HTTP_ADDRESS:127.0.0.1}
+  port: ${MAIL_MCP_HTTP_PORT:8091}

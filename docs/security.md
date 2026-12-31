@@ -5,6 +5,7 @@ What the server does and does not do with your mailboxes, your credentials and y
 - [Read-only protection](#read-only-protection)
 - [Sign-in policy](#sign-in-policy)
 - [Credentials](#credentials)
+- [HTTP access](#http-access)
 - [Local data](#local-data)
 - [What the model sees](#what-the-model-sees)
 - [Secret filter](#secret-filter)
@@ -55,6 +56,26 @@ Stale passwords lock domain accounts, so the server is careful with sign-ins:
   The Gmail refresh token file is created that way.
 - None of this protects against another program running as your user: it can read the same
   files, credentials and password manager.
+
+## HTTP access
+
+Stdio opens no listening port. With [Streamable HTTP](clients.md#streamable-http), anyone
+admitted to the endpoint can read every configured mailbox, see local paths and request
+sync. There are no per-user permissions. Share a process only among your own trusted clients.
+Paths in results refer to the server's filesystem.
+
+The HTTP server accepts loopback Host names and its specific bind IP. Browser requests
+must have an HTTP(S) loopback origin or an explicitly allowed origin. Clients without an
+Origin header can connect. Host and origin checks do not authenticate local processes.
+Use a bearer token even on loopback if other processes or users should be excluded.
+
+Keep the loopback binding whenever possible. Without a token, the server starts on
+non-loopback addresses with a warning. Anyone who can reach the endpoint can read all
+configured mailboxes and start sync without authentication.
+For wildcard bindings, explicitly allow the host names clients use. Use TLS for any
+network connection carrying tokens or mail, for example through a trusted HTTPS reverse
+proxy with the backend restricted to loopback. Plain HTTP does not encrypt either.
+Keep tokens out of URLs, command lines and tracked configuration files.
 
 ## Local data
 

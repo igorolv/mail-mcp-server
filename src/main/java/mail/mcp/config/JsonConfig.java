@@ -6,7 +6,6 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.MapperFeature;
-import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -27,7 +26,7 @@ public class JsonConfig {
 
     @Bean
     @Primary
-    public ObjectMapper mailMcpObjectMapper() {
+    public JsonMapper mailMcpObjectMapper() {
         // Jackson 3 mapper. SORT_PROPERTIES_ALPHABETICALLY is *on* by default in J3 — disabled here
         // so responses keep the declaration order of the api/ records.
         return mapperBuilder()

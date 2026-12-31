@@ -4,6 +4,7 @@ How to register the server with an MCP client, set its environment variables and
 The [README Quickstart](../README.md#quickstart) has the short version.
 
 - [Protocol compatibility](#protocol-compatibility)
+- [Streamable HTTP](#streamable-http)
 - [Claude Code](#claude-code)
 - [Codex CLI](#codex-cli)
 - [OpenCode](#opencode)
@@ -15,7 +16,7 @@ The [README Quickstart](../README.md#quickstart) has the short version.
 - [Docker](#docker)
 - [Running by hand](#running-by-hand)
 
-The server is a local stdio process, so every MCP client registers it the same way: the command is
+By default the client starts a local stdio process. The command is
 `java`, the arguments are `-jar <absolute-path>/mail-mcp-server.jar`. No port is opened. The
 mailboxes come from [`connections.json`](connections.md); credentials are kept out of the client
 configuration.
@@ -33,15 +34,65 @@ the entries of your `connections.json`.
 
 ## Protocol compatibility
 
-The server defaults to MCP `2026-07-28` over stdio. Clients can discover tools with
+The server defaults to MCP `2026-07-28` on both transports. Clients can discover tools with
 `server/discover` followed by `tools/list`. After registration, try `listConnections`
 and `syncStatus` for one configured connection. Both work offline.
 
 If the client reports an unsupported protocol version or a rejected `initialize` request,
 update the client and restart it. For a client that still needs the old handshake, set
 `SPRING_AI_MCP_SERVER_PROTOCOL=STREAMABLE` in the server process environment and restart
-that process. With the built-in stdio setting this selects the older handshake and opens
-no network port. Each process runs one protocol mode. Other clients can keep the default.
+that process. This changes the handshake without changing the transport. All clients of
+one HTTP process must use the same protocol mode.
+
+## Streamable HTTP
+
+Start the jar once in a separate PowerShell window to share it across projects. Set the
+mailbox configuration and any credential variables in that process's environment. Keep
+the window open. The server ignores stdin and continues a background sync when clients
+disconnect. Stop it with `Ctrl+C`.
+
+```powershell
+$env:MAIL_MCP_TRANSPORT = "http"
+java -jar C:/tools/mail-mcp-server.jar
+```
+
+By default any local process can access every configured mailbox through the endpoint.
+Set `MAIL_MCP_HTTP_TOKEN` to a private, high-entropy value in the server and client
+environments to require a bearer token. See [HTTP access](security.md#http-access).
+The examples below assume a token. Replace the client's stdio entry for this server.
+
+For Codex, merge the feature into any existing `[features]` table in `~/.codex/config.toml`.
+If HTTP startup reports a missing `Mcp-Method` header, enable this flag in clients that
+support it or use the [older handshake](#protocol-compatibility).
+
+```toml
+[features]
+mcp_2026_07_28 = true
+
+[mcp_servers.mail]
+url = "http://127.0.0.1:8091/mcp"
+bearer_token_env_var = "MAIL_MCP_HTTP_TOKEN"
+```
+
+For OpenCode or its service behind OpenChamber, merge this into `opencode.json`:
+
+```json
+{
+  "mcp": {
+    "mail": {
+      "type": "remote",
+      "url": "http://127.0.0.1:8091/mcp",
+      "oauth": false,
+      "headers": { "Authorization": "Bearer {env:MAIL_MCP_HTTP_TOKEN}" }
+    }
+  }
+}
+```
+
+For a token-free server omit `bearer_token_env_var` or `headers`. Restart the
+client and try `listConnections`. A 401 means the token is missing or incorrect. For a
+403 check the host and browser origin. To return to stdio, unset `MAIL_MCP_TRANSPORT`
+in the environment used to launch the jar and restore the client's command entry.
 
 ## Claude Code
 
@@ -146,6 +197,12 @@ These settings change the server's defaults:
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `MAIL_MCP_TRANSPORT` | `stdio` | `stdio` or `http`, one transport per process |
+| `MAIL_MCP_HTTP_ADDRESS` | `127.0.0.1` | HTTP bind address |
+| `MAIL_MCP_HTTP_PORT` | `8091` | HTTP port for `/mcp` |
+| `MAIL_MCP_HTTP_TOKEN` | unset | Optional. When set, every request needs a bearer token. Without it, binding outside loopback logs a warning |
+| `MAIL_MCP_HTTP_ALLOWED_HOSTS` | unset | Additional comma-separated host names or IP literals without ports |
+| `MAIL_MCP_HTTP_ALLOWED_ORIGINS` | unset | Additional comma-separated HTTP(S) origins including scheme and any port |
 | `MAIL_MCP_DATA_DIR` | `%USERPROFILE%\.mail-mcp-server` | Root of local data and logs |
 | `MAIL_MCP_CONNECTIONS_FILE` | `<data-dir>\connections.json` | The [connections file](connections.md) |
 | `MAIL_MCP_WORD_FORMS_FILE` | `<data-dir>\word-forms.txt` | Optional [word forms](search.md#word-forms) |
@@ -191,7 +248,7 @@ them there too if you change the data directory or the connections file.
   `syncStatus`, so no long tool timeout is needed. `started` means launched, and `alreadyRunning`
   means an existing run is in progress; use `syncStatus` rather than repeating `sync` to monitor
   either. A `completed` state can still have a nonzero `failed` count for individual messages.
-  The run stops if the client closes; the next `sync` continues without downloading stored
+  The run stops if the server exits. The next `sync` continues without downloading stored
   messages again. For the first synchronization of a large mailbox, you can use
   [`mail-sync`](commands.md#mail-sync) in a terminal instead.
 - **Replacing the jar** fails on Windows while a client keeps the server running. Stop the server

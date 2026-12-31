@@ -10,7 +10,7 @@
 
 **Give your AI agent your whole mailbox, including on-premises Exchange, with no way to change it.**
 
-MCP server (stdio) for on-premises Microsoft Exchange over EWS and any IMAP mailbox with password
+MCP server (stdio or Streamable HTTP) for on-premises Microsoft Exchange over EWS and any IMAP mailbox with password
 sign-in, tested on Mail.ru and Gmail. It downloads every message once, converts bodies and
 attachments to Markdown on your machine, builds a Lucene search index, and answers the agent from
 that copy, so text inside PDF, Office and ZIP attachments is searchable in Russian and English.
@@ -64,7 +64,7 @@ tested on Windows.
 
 ```text
  MCP client (Claude Code, Codex, OpenCode, VS Code, ...)
-      |  JSON-RPC over stdin / stdout
+      |  JSON-RPC over stdio or HTTP
       v
  mail-mcp-server --- search, read ---> Lucene index + <data-dir>/<connection>/messages/
       |                                       ^
@@ -160,12 +160,15 @@ The default is MCP `2026-07-28` over stdio. For clients that require `initialize
 claude mcp add --scope user mail -- java -jar C:/path/to/mail-mcp-server.jar
 ```
 
-Other clients and environment variables: [docs/clients.md](docs/clients.md). If you installed
+To share one process across projects and keep sync running after a client closes, use
+[Streamable HTTP](docs/clients.md#streamable-http). Other clients and environment variables
+are in [docs/clients.md](docs/clients.md). If you installed
 pandoc or changed `PATH` while the client was running, fully restart the client.
 
 **5. Download your mail.** Ask the agent: *"Sync my `work` mailbox and tell me when it's done."*
 
-The first sync downloads the whole mailbox and can take a long time, so keep the client open. If it
+The first sync downloads the whole mailbox and can take a long time, so keep the server running
+(keep the client open for stdio). If the server
 stops, ask again and it continues. A password manager must be unlocked or ask in its own window,
 because the server has no terminal to ask in. For a large mailbox, or to see progress in a
 terminal, use [`mail-sync`](docs/commands.md#mail-sync).
@@ -213,7 +216,7 @@ skipped when it is not installed.
 ## Stack
 
 - Java 25, Gradle 9 with a version catalog
-- Spring Boot `4.2.0`, Spring AI `2.1.1` MCP server (stdio)
+- Spring Boot `4.2.0`, Spring AI `2.1.1` MCP server (stdio or Spring MVC)
 - Apache HttpClient 5.6.5 (EWS with NTLM), StAX for SOAP
 - Eclipse Angus Mail 2.0.5 (IMAP and MIME parsing)
 - Apache Lucene 10.5.2 (index, Russian and English analysis, highlighting)

@@ -12,11 +12,11 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import java.util.Arrays;
 
 /**
- * Spring Boot entry point of the stdio MCP server. Empty by design.
+ * Spring Boot entry point of the stdio or HTTP MCP server.
  *
  * <p>The user-run {@code gmail-oauth}, {@code mail-sync}
  * and offline {@code mail-reprocess}, {@code mail-reindex}, {@code mail-analyze} modes dispatch
- * before Spring starts, so they never open the stdio transport or wait for JSON-RPC on stdin.
+ * before Spring starts, so they never start either MCP transport.
  */
 @SpringBootApplication
 public class MailMcpServerApplication {

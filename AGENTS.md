@@ -1,6 +1,6 @@
 # mail-mcp-server — instructions for agents
 
-A local stdio MCP server that lets AI agents read several mailboxes: a corporate Exchange server
+A local MCP server (stdio or Streamable HTTP) that lets AI agents read several mailboxes: a corporate Exchange server
 over EWS, Mail.ru and Gmail over IMAP. It keeps a local copy of messages in the included
 folders (`.eml`, metadata, body and attachments with Markdown text), indexes it with Lucene and
 serves reading tools from local data only. User-facing overview: `README.md`.
@@ -61,7 +61,7 @@ Read this file first. Then read only the documents whose `When` matches the task
 | `docs/impl-tasks/IT-NN-*.md` | you were given that task | goal, files to read, fixed decisions, types and behavior, named tests, what not to build, files and documents to change |
 | `docs/research/RT-NN-*.md` | working on an improvement whose row in `docs/research/README.md` names that research | background facts, sources and comparisons; check them against the current code and decisions |
 | `docs/connections.md`, `clients.md`, `commands.md`, `search.md`, `security.md` | changing user-visible behavior: connection keys, settings, command output or exit codes, search syntax, read-only and privacy guarantees | the user-facing description; the single source for formats, output and exit codes |
-| `docs/architecture-agent.md` | locating code, adding a package, changing a dependency, Spring wiring or the stdio transport | what is implemented, tech stack, package layout and layer rules |
+| `docs/architecture-agent.md` | locating code, adding a package, changing a dependency, Spring wiring or either MCP transport | what is implemented, tech stack, package layout and layer rules |
 | `docs/build-config-agent.md` | building, running tests, adding a setting, changing the connections file format, running a user command | Gradle commands, `MAIL_MCP_*` settings, implementation of the connections file, password sources and every jar mode; rules for agents |
 | `docs/ews-source-agent.md` | changing `source/ews/`, adding an EWS operation, NTLM questions | allow-list, response checks, NTLM transport rules, `EwsMailSource`, known risks |
 | `docs/imap-source-agent.md` | changing `source/imap/` or IMAP authentication | TLS, command allow-list, one sign-in attempt, EXAMINE/PEEK, bounded MIME downloads |
@@ -166,7 +166,8 @@ one in this table.
 Package layout, layers and dependency versions are maintained in `docs/architecture-agent.md`.
 Keep these boundaries in every change:
 
-- Stdio only: nothing but JSON-RPC may be written to `System.out`.
+- Stdio by default, optional Streamable HTTP. Keep `System.out` for JSON-RPC only.
+  HTTP tests use loopback and synthetic data. Never expose a real mail archive for a test.
 - `api/` records are the MCP wire contract; `model/` records are not returned directly.
   There is no `service/` layer.
 - Every tool except `listConnections` requires `connection`; no call searches across mailboxes.

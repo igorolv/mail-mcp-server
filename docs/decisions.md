@@ -79,6 +79,7 @@ in section 3.
 | 2026-11-14 | Publish `0.1.1` without a real sync through the Docker image; that check stays optional in `docs/plan.md` section 2. The release includes Д36 and Д38, whose real-mail checks are still pending | The jar works on all three user mailboxes; a locally built image passed an offline check |
 | 2026-11-14 | Д39: the server can also be started through JBang: `jbang-catalog.json` holds an alias to the released jar and the release workflow keeps it current. The jar remains the base artifact; nothing is published to Maven | Lowers the installation barrier (no manual download, JDK fetched by JBang) and keeps every password source, unlike Docker; the same was added to jdbc-mcp-server and redmine-mcp-server |
 | 2026-12-31 | Д40: default to MCP `2026-07-28` over stdio | The team can update its MCP clients to use the new protocol |
+| 2026-12-31 | Д41: optional Streamable HTTP based on jdbc-mcp-server, stdio by default, one transport per process, MODERN for both. Warn and continue when binding outside loopback without a token | Several clients can share one server and keep a sync running across client restarts. Token policy matches jdbc-mcp-server |
 
 ## 3. Agent proposals and implementation choices
 

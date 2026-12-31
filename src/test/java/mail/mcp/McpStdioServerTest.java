@@ -43,11 +43,18 @@ class McpStdioServerTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String SECRET = "stdio-test-secret-value";
-    private static final String BODY_SECRET = "FictionOnlyStdioBodySecret";
+    static final String BODY_SECRET = "FictionOnlyStdioBodySecret";
 
     @ParameterizedTest
     @ValueSource(booleans = { false, true })
     void listConnectionsWorksOverStdioAndStdoutIsPureJsonRpc(boolean redact, @TempDir Path dir) throws Exception {
+        Path dataDir = dir.resolve("data");
+        Process server = serverBuilder(dir, redact).start();
+        exerciseStdio(server, dataDir, redact);
+    }
+
+    /** Both transports use the same synthetic mailbox and a separate JVM with isolated settings. */
+    static ProcessBuilder serverBuilder(Path dir, boolean redact) throws Exception {
         Path dataDir = dir.resolve("data");
         Files.createDirectories(dataDir);
         Files.writeString(dataDir.resolve("connections.json"), """
@@ -74,7 +81,12 @@ class McpStdioServerTest {
         builder.environment().put("MAIL_MCP_REDACT_SECRETS", Boolean.toString(redact));
         builder.environment().remove("MAIL_MCP_CONNECTIONS_FILE");
         builder.environment().remove("SPRING_AI_MCP_SERVER_PROTOCOL");
-        Process server = builder.start();
+        builder.environment().remove("MAIL_MCP_TRANSPORT");
+        builder.environment().keySet().removeIf(key -> key.startsWith("MAIL_MCP_HTTP_"));
+        return builder;
+    }
+
+    private static void exerciseStdio(Process server, Path dataDir, boolean redact) throws Exception {
         ExecutorService io = Executors.newFixedThreadPool(2);
         StringBuilder stderr = new StringBuilder();
         io.submit(() -> drain(server.getErrorStream(), stderr));

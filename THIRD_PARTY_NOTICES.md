@@ -4,7 +4,7 @@ This project is licensed under the Apache License, Version 2.0. Its dependencies
 their respective owners under their own terms. The release jar bundles the runtime dependencies
 below, and each keeps its own license.
 
-This file is informational, taken from the dependency POMs on 2026-11-01. The dependency POMs and
+This file is informational. The dependency POMs and
 upstream license files remain authoritative.
 
 ## Runtime Dependencies
@@ -12,7 +12,7 @@ upstream license files remain authoritative.
 | Component | License |
 |---|---|
 | Spring Boot, Spring Framework, Spring AI | Apache License 2.0 |
-| Apache Lucene, HttpComponents, PDFBox, POI, XMLBeans, Commons, Log4j API | Apache License 2.0 |
+| Apache Tomcat, Lucene, HttpComponents, PDFBox, POI, XMLBeans, Commons, Log4j API | Apache License 2.0 |
 | Jackson, Reactor, Micrometer, SnakeYAML, SnakeYAML Engine, ClassMate, ITU, JSpecify, SparseBitSet | Apache License 2.0 |
 | victools JSON Schema Generator, networknt JSON Schema Validator, Swagger Annotations | Apache License 2.0 |
 | MCP Java SDK, JTokkit | MIT License |
