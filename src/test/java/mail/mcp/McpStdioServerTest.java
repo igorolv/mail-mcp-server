@@ -73,6 +73,7 @@ class McpStdioServerTest {
         builder.environment().put("MAIL_MCP_STDIO_TEST_USERNAME", "user@example.com");
         builder.environment().put("MAIL_MCP_REDACT_SECRETS", Boolean.toString(redact));
         builder.environment().remove("MAIL_MCP_CONNECTIONS_FILE");
+        builder.environment().remove("SPRING_AI_MCP_SERVER_PROTOCOL");
         Process server = builder.start();
         ExecutorService io = Executors.newFixedThreadPool(2);
         StringBuilder stderr = new StringBuilder();
@@ -83,12 +84,11 @@ class McpStdioServerTest {
              BufferedReader replies = new BufferedReader(new InputStreamReader(server.getInputStream(), StandardCharsets.UTF_8))) {
             List<String> stdout = new ArrayList<>();
 
-            send(requests, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{"
-                    + "\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},"
-                    + "\"clientInfo\":{\"name\":\"stdio-test\",\"version\":\"1\"}}}");
-            JsonNode initialized = readResponse(io, replies, 1, stdout, stderr);
-            assertThat(initialized.at("/result/serverInfo/name").asString()).isEqualTo("mail-mcp-server");
-            send(requests, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+            send(requests, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\"}");
+            JsonNode discovery = readResponse(io, replies, 1, stdout, stderr);
+            assertThat(discovery.at("/result/supportedVersions/0").asString()).isEqualTo("2026-07-28");
+            assertThat(discovery.at("/result/_meta/io.modelcontextprotocol~1serverInfo/name").asString())
+                    .isEqualTo("mail-mcp-server");
 
             send(requests, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
             JsonNode tools = readResponse(io, replies, 2, stdout, stderr);
@@ -214,6 +214,15 @@ class McpStdioServerTest {
             JsonNode status = call(requests, io, replies, stderr, stdout, 7, "syncStatus",
                     "{\"connection\":\"local\"}");
             assertThat(status.get("state").asString()).isEqualTo("never");
+            JsonNode counts = call(requests, io, replies, stderr, stdout, 60, "summarizeSenders",
+                    "{\"connection\":\"local\"}");
+            assertThat(counts.get("messages").asInt()).isEqualTo(2);
+            // Refuse the synthetic run before looking up credentials or opening a mail source.
+            new MessageStore(dataDir.resolve("local"), new JsonConfig().mailMcpObjectMapper())
+                    .writeSyncStatus(new mail.mcp.model.SyncStatus("failed", 1, Instant.now(), Instant.now(),
+                            List.of(), "rejected", true, "signingIn"));
+            JsonNode sync = call(requests, io, replies, stderr, stdout, 61, "sync", "{\"connection\":\"local\"}");
+            assertThat(sync.path("status").asString()).isEqualTo("refused");
             // Verify thrown IllegalArgumentException is an MCP tool error, without a network call.
             send(requests, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\","
                     + "\"params\":{\"name\":\"listMessages\",\"arguments\":{\"connection\":\"local\",\"folder\":\"missing\"}}}");
@@ -376,7 +385,12 @@ class McpStdioServerTest {
     }
 
     private static void send(BufferedWriter requests, String message) throws IOException {
-        requests.write(message);
+        var request = (tools.jackson.databind.node.ObjectNode) JSON.readTree(message);
+        var meta = request.withObject("/params").putObject("_meta");
+        meta.put("io.modelcontextprotocol/protocolVersion", "2026-07-28");
+        meta.putObject("io.modelcontextprotocol/clientCapabilities");
+        meta.putObject("io.modelcontextprotocol/clientInfo").put("name", "stdio-test").put("version", "1");
+        requests.write(JSON.writeValueAsString(request));
         requests.newLine();
         requests.flush();
     }
@@ -393,6 +407,11 @@ class McpStdioServerTest {
             JsonNode message = JSON.readTree(line);
             if (message.has("id") && (id == null || message.get("id").asInt() == id)) {
                 assertThat(message.has("error")).as("error response: %s", line).isFalse();
+                JsonNode result = message.path("result");
+                if (result.has("structuredContent")) {
+                    assertThat(JSON.readTree(result.at("/content/0/text").asString()))
+                            .isEqualTo(result.get("structuredContent"));
+                }
                 return message;
             }
         }

@@ -29,10 +29,15 @@ from PDFBox, FontBox, the POI Word 97-2003 and Visio parsers and POI's `POIDocum
 about damaged but readable files or a missing optional summary stream, and Word's
 unsupported-field warnings quote document text.
 
-`McpSyncServer` uses the SDK's default worker pool for concurrent tool calls in a session.
+`application.yml` selects Spring AI's `MODERN` server and the SDK's `StdioMcpTransport`.
+The synchronous annotated tools run concurrently. Each request carries its own protocol
+metadata. See [protocol compatibility](clients.md#protocol-compatibility) for client settings.
+`JsonConfig.mcpServerJsonMapper` preserves explicit null map entries when the SDK's
+`ToolsFeature` serializes structured results as text. The primary storage mapper stays separate.
 `config/McpStdioConcurrencyTest` releases simultaneous calls together and checks that every
-response arrives exactly once (MCP Java SDK #686). `McpStdioServerTest` sends independent
-requests to the Spring server without waiting between calls and matches replies by ID.
+response arrives exactly once. `McpStdioServerTest` exercises discovery and all ten tools,
+matches concurrent replies by ID and checks text against structured results. Its synthetic
+rejected sign-in makes `sync` return before opening a mail source.
 
 The non-server modes are `gmail-oauth`, `mail-sync`, `mail-reprocess`
 and `mail-reindex`, plus offline `mail-analyze`: `MailMcpServerApplication.main`

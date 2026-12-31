@@ -78,6 +78,7 @@ in section 3.
 | 2026-11-12 | `syncStatus` treats a `running` status as `interrupted` when its process is gone, is the reading process without a run, or holds no index write lock; the check takes and releases the lock at once | Clients such as OpenChamber run one server per project over one data directory, so a sync thread that died left `running` in every other server forever; a sync starting during the check gets `lockedByOtherProcess` once, which is accepted |
 | 2026-11-14 | Publish `0.1.1` without a real sync through the Docker image; that check stays optional in `docs/plan.md` section 2. The release includes Д36 and Д38, whose real-mail checks are still pending | The jar works on all three user mailboxes; a locally built image passed an offline check |
 | 2026-11-14 | Д39: the server can also be started through JBang: `jbang-catalog.json` holds an alias to the released jar and the release workflow keeps it current. The jar remains the base artifact; nothing is published to Maven | Lowers the installation barrier (no manual download, JDK fetched by JBang) and keeps every password source, unlike Docker; the same was added to jdbc-mcp-server and redmine-mcp-server |
+| 2026-12-31 | Д40: default to MCP `2026-07-28` over stdio | The team can update its MCP clients to use the new protocol |
 
 ## 3. Agent proposals and implementation choices
 

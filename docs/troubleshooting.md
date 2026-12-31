@@ -17,6 +17,9 @@ command output and exit codes are in [commands.md](commands.md).
 
 ## The MCP client says the server failed to start
 
+If the error mentions `initialize` or an unsupported protocol version, see
+[Protocol compatibility](clients.md#protocol-compatibility).
+
 Run `java -jar <path>\mail-mcp-server.jar` in a terminal: a malformed `connections.json` or an
 unset `${VAR}` is reported there. Check that `java` on the client's `PATH` is version 25. See
 [Checking a configuration](connections.md#checking-a-configuration).

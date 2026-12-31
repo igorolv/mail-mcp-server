@@ -152,7 +152,9 @@ work the same way), and `gmail` reads an environment variable, which must be set
 server starts. A literal password works too. Which password each provider needs (domain password, Mail.ru or Gmail
 app password, Gmail OAuth2) and how to store it: [docs/connections.md](docs/connections.md).
 
-**4. Register the server** with your MCP client, with an absolute path to the jar. Claude Code:
+**4. Register the server** with your MCP client using an absolute path to the jar.
+The default is MCP `2026-07-28` over stdio. For clients that require `initialize`, see
+[Protocol compatibility](docs/clients.md#protocol-compatibility). Example for Claude Code:
 
 ```powershell
 claude mcp add --scope user mail -- java -jar C:/path/to/mail-mcp-server.jar

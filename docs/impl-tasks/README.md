@@ -122,7 +122,7 @@ The reviewer checks; it does not fix. Work through every point and report what y
 
 ## Task list
 
-Next unused number: IT-31. Recording one brief preserves all other rows and dependency notes.
+Next unused number: IT-32. Recording one brief preserves all other rows and dependency notes.
 Accepted briefs are kept in git history; remaining real-mail checks are in `docs/plan.md`
 section 2.
 

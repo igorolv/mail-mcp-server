@@ -3,6 +3,7 @@
 How to register the server with an MCP client, set its environment variables and run it by hand.
 The [README Quickstart](../README.md#quickstart) has the short version.
 
+- [Protocol compatibility](#protocol-compatibility)
 - [Claude Code](#claude-code)
 - [Codex CLI](#codex-cli)
 - [OpenCode](#opencode)
@@ -29,6 +30,18 @@ configuration.
 
 Once registered, ask the agent which mailboxes it can read; it calls `listConnections` and lists
 the entries of your `connections.json`.
+
+## Protocol compatibility
+
+The server defaults to MCP `2026-07-28` over stdio. Clients can discover tools with
+`server/discover` followed by `tools/list`. After registration, try `listConnections`
+and `syncStatus` for one configured connection. Both work offline.
+
+If the client reports an unsupported protocol version or a rejected `initialize` request,
+update the client and restart it. For a client that still needs the old handshake, set
+`SPRING_AI_MCP_SERVER_PROTOCOL=STREAMABLE` in the server process environment and restart
+that process. With the built-in stdio setting this selects the older handshake and opens
+no network port. Each process runs one protocol mode. Other clients can keep the default.
 
 ## Claude Code
 
@@ -78,6 +91,11 @@ In `~/.config/opencode/opencode.json` (or `opencode.jsonc`), or a project's `ope
 
 `command` is one array holding the program and its arguments. Add `"timeout": 15000`
 (milliseconds) if the server shows up without tools on a slow start.
+
+Keep [OpenCode's protocol selection](https://opencode.ai/docs/mcp-servers/#protocol-version)
+on `auto`. When using OpenChamber, update and restart the
+[OpenCode service](https://github.com/openchamber/openchamber/blob/main/packages/docs/content/docs/opencode-server.mdx)
+that OpenChamber connects to. A running service can still be using an older OpenCode binary.
 
 ## VS Code with GitHub Copilot
 
@@ -162,7 +180,7 @@ them there too if you change the data directory or the connections file.
 - **Windows Credential Manager:** add the generic credentials under the same Windows user that
   runs the client. After changing a stored password, restart the server to clear its cached value.
   [Setup and password changes](connections.md#windows-credential-manager).
-- **Independent tool calls** can run concurrently in one session. Match replies by JSON-RPC
+- **Independent tool calls** can run concurrently in one process. Match replies by JSON-RPC
   request ID. For dependent calls, wait for the first reply before sending the next request.
 - **Several clients at once** may run their own server processes over the same data directory.
   All of them read; only one process writes a connection at a time. `sync` returns

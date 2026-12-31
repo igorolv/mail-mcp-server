@@ -8,6 +8,7 @@ spring:
         name: mail-mcp-server
         version: "@version@"
         stdio: true
+        protocol: MODERN
 
 # Top-level server data directory — all local storage is rooted here. Each connection gets its own
 # directory <data-dir>/<connection>/; the shared log is written under <data-dir>/logs/.

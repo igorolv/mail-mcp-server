@@ -1,10 +1,13 @@
 package mail.mcp.config;
 
 import io.modelcontextprotocol.json.McpJsonDefaults;
-import io.modelcontextprotocol.server.McpServer;
-import io.modelcontextprotocol.server.McpSyncServer;
-import io.modelcontextprotocol.server.transport.StdioServerTransportProvider;
-import io.modelcontextprotocol.spec.McpSchema;
+import io.modelcontextprotocol.modern.McpSchema;
+import io.modelcontextprotocol.modern.server.McpServer;
+import io.modelcontextprotocol.modern.server.McpSyncResponse;
+import io.modelcontextprotocol.modern.server.feature.McpSyncTool;
+import io.modelcontextprotocol.modern.server.feature.ToolsFeature;
+import io.modelcontextprotocol.modern.server.transport.StdioMcpTransport;
+import org.springframework.ai.mcp.modern.InMemorySyncToolRepository;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -17,6 +20,7 @@ import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
@@ -45,37 +49,33 @@ class McpStdioConcurrencyTest {
              LineOutputStream serverOutput = new LineOutputStream();
              BufferedWriter requests = new BufferedWriter(new OutputStreamWriter(clientOutput, StandardCharsets.UTF_8))) {
 
-            StdioServerTransportProvider transport = new StdioServerTransportProvider(
-                    McpJsonDefaults.getMapper(), serverInput, serverOutput);
-            McpSchema.Tool tool = McpSchema.Tool.builder("concurrent", Map.of("type", "object", "properties", Map.of()))
+            var definition = McpSchema.Tool.builder("concurrent", Map.of("type", "object", "properties", Map.of()))
                     .build();
-            McpSyncServer server = McpServer.sync(transport)
-                    .serverInfo("concurrency-test", "1")
-                    .toolCall(tool, (exchange, request) -> {
-                        allStarted.countDown();
-                        try {
-                            if (!releaseAll.await(10, TimeUnit.SECONDS)) {
-                                throw new IllegalStateException("tool calls were not released");
-                            }
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            throw new IllegalStateException(e);
-                        }
-                        return McpSchema.CallToolResult.builder().addTextContent("done").build();
-                    })
-                    .build();
-
+            var tool = McpSyncTool.of(definition, (context, request) -> {
+                allStarted.countDown();
+                try {
+                    if (!releaseAll.await(10, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("tool calls were not released");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                }
+                return McpSyncResponse.result(McpSchema.CallToolResult.builder()
+                        .content(List.of(McpSchema.TextContent.builder("done").build())).build());
+            });
+            var repository = InMemorySyncToolRepository.builder().tools(List.of(tool)).build();
+            var server = McpServer.builder()
+                    .serverInfo(McpSchema.Implementation.builder("concurrency-test", "1").build())
+                    .feature(ToolsFeature.ofSync(repository)).build();
+            var transport = new StdioMcpTransport(server, McpJsonDefaults.getMapper(), serverInput, serverOutput);
+            var serving = transport.start().subscribe();
             try {
-                send(requests, "{" +
-                        "\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"," +
-                        "\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{}," +
-                        "\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}");
-                assertThat(serverOutput.readLine()).contains("\"id\":1");
-                send(requests, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
-
                 for (int id = 2; id < calls + 2; id++) {
                     send(requests, "{\"jsonrpc\":\"2.0\",\"id\":" + id +
-                            ",\"method\":\"tools/call\",\"params\":{\"name\":\"concurrent\",\"arguments\":{}}}");
+                            ",\"method\":\"tools/call\",\"params\":{\"name\":\"concurrent\",\"arguments\":{}," +
+                            "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"," +
+                            "\"io.modelcontextprotocol/clientCapabilities\":{}}}}");
                 }
                 assertThat(allStarted.await(10, TimeUnit.SECONDS)).isTrue();
                 releaseAll.countDown();
@@ -91,7 +91,8 @@ class McpStdioConcurrencyTest {
                         java.util.stream.IntStream.range(2, calls + 2).boxed().toList());
             } finally {
                 releaseAll.countDown();
-                server.close();
+                transport.closeGracefully().block(java.time.Duration.ofSeconds(5));
+                serving.dispose();
             }
         }
     }
