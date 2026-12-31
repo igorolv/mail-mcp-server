@@ -25,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -145,12 +146,20 @@ class McpStdioServerTest {
             assertThat(connections.get(1).get("name").asString()).isEqualTo("mailru");
             assertThat(connections.get(1).get("configError").asString()).isEqualTo("no 'username'");
 
-            JsonNode folders = call(requests, io, replies, stderr, stdout, 4, "listFolders",
-                    "{\"connection\":\"local\"}");
+            // Pipeline independent calls in one session. Match replies by id, in either order.
+            sendCall(requests, 4, "listFolders", "{\"connection\":\"local\"}");
+            sendCall(requests, 5, "listMessages", "{\"connection\":\"local\",\"folder\":\"f1\"}");
+            var results = new HashMap<Integer, JsonNode>();
+            for (int i = 0; i < 2; i++) {
+                JsonNode reply = readResponse(io, replies, null, stdout, stderr);
+                assertThat(reply.at("/result/isError").asBoolean()).isFalse();
+                results.put(reply.get("id").asInt(), reply.at("/result/structuredContent"));
+            }
+            assertThat(results).containsOnlyKeys(4, 5);
+            JsonNode folders = results.get(4);
             assertThat(folders.at("/folders/0/messages").asInt()).isEqualTo(2);
             assertThat(folders.at("/folders/0/synced").asBoolean()).isTrue();
-            JsonNode messages = call(requests, io, replies, stderr, stdout, 5, "listMessages",
-                    "{\"connection\":\"local\",\"folder\":\"f1\"}");
+            JsonNode messages = results.get(5);
             assertThat(messages.at("/messages").size()).isEqualTo(2);
             JsonNode dateOnly = call(requests, io, replies, stderr, stdout, 30, "search", "{\"connection\":\"local\",\"since\":\"1900-01-01\",\"until\":\"2100-01-01\"}");
             assertThat(dateOnly.has("query")).isFalse(); assertThat(dateOnly.path("total").asInt()).isEqualTo(2);
@@ -355,11 +364,15 @@ class McpStdioServerTest {
     private static JsonNode call(BufferedWriter requests, ExecutorService io, BufferedReader replies,
                                  StringBuilder stderr, List<String> stdout, int id, String name, String arguments)
             throws Exception {
-        send(requests, "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"method\":\"tools/call\","
-                + "\"params\":{\"name\":\"" + name + "\",\"arguments\":" + arguments + "}}");
+        sendCall(requests, id, name, arguments);
         JsonNode response = readResponse(io, replies, id, stdout, stderr);
         assertThat(response.at("/result/isError").asBoolean()).isFalse();
         return response.at("/result/structuredContent");
+    }
+
+    private static void sendCall(BufferedWriter requests, int id, String name, String arguments) throws IOException {
+        send(requests, "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"method\":\"tools/call\","
+                + "\"params\":{\"name\":\"" + name + "\",\"arguments\":" + arguments + "}}");
     }
 
     private static void send(BufferedWriter requests, String message) throws IOException {
@@ -368,8 +381,8 @@ class McpStdioServerTest {
         requests.flush();
     }
 
-    /** Reads stdout lines until the response with {@code id} arrives; every line is kept for checks. */
-    private static JsonNode readResponse(ExecutorService io, BufferedReader replies, int id, List<String> stdout,
+    /** A null id accepts the next response in a batch. Keep every stdout line for checks. */
+    private static JsonNode readResponse(ExecutorService io, BufferedReader replies, Integer id, List<String> stdout,
                                          StringBuilder stderr) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         while (System.nanoTime() < deadline) {
@@ -378,7 +391,7 @@ class McpStdioServerTest {
             assertThat(line).as("server closed stdout; stderr:%n%s", stderr).isNotNull();
             stdout.add(line);
             JsonNode message = JSON.readTree(line);
-            if (message.has("id") && message.get("id").asInt() == id) {
+            if (message.has("id") && (id == null || message.get("id").asInt() == id)) {
                 assertThat(message.has("error")).as("error response: %s", line).isFalse();
                 return message;
             }

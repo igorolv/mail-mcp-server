@@ -28,11 +28,11 @@ headers. Both logging configurations keep the Angus/Jakarta Mail loggers off and
 from PDFBox, FontBox, the POI Word 97-2003 and Visio parsers and POI's `POIDocument`: they warn
 about damaged but readable files or a missing optional summary stream, and Word's
 unsupported-field warnings quote document text.
-`McpServerConfig` sets `immediateExecution(true)` on the `McpSyncServer` builder (copied
-from redmine-mcp-server @ `f62b3e5`): tool calls of one session run one at a time, so long work —
-synchronization — runs in the background and returns at once (`docs/tools-agent.md`).
-`config/McpStdioConcurrencyTest` documents the race; its disabled half passed once with MCP SDK
-2.1.0 on 2026-10-24, which is not yet a reason to drop the setting.
+
+`McpSyncServer` uses the SDK's default worker pool for concurrent tool calls in a session.
+`config/McpStdioConcurrencyTest` releases simultaneous calls together and checks that every
+response arrives exactly once (MCP Java SDK #686). `McpStdioServerTest` sends independent
+requests to the Spring server without waiting between calls and matches replies by ID.
 
 The non-server modes are `gmail-oauth`, `mail-sync`, `mail-reprocess`
 and `mail-reindex`, plus offline `mail-analyze`: `MailMcpServerApplication.main`
@@ -52,8 +52,8 @@ existing shared analyzer and omit the `wordForms` commit entry.
 ## Tech stack and version sources
 
 - **Java 25** toolchain (`build.gradle.kts`).
-- **Spring Boot `4.2.0`**, **Spring AI `2.1.0`** MCP server (stdio) — decision П6.
-  MCP Java SDK 2.1.0, Jackson 3 (`tools.jackson`) come transitively.
+- **Spring Boot `4.2.0`**, **Spring AI `2.1.1`** MCP server (stdio) — decision П6.
+  MCP Java SDK 2.2.1, Jackson 3 (`tools.jackson`) come transitively.
 - **Apache HttpClient 5.6.5** classic — EWS transport with explicitly registered NTLM (П1).
 - **Eclipse Angus Mail 2.0.5**, **Jakarta Mail API 2.1.5** — IMAP with implicit TLS (П3); also the
   MIME parser (`docs/mime-agent.md`).
@@ -96,7 +96,7 @@ cli/ ──► sync/, connections/, source/, store/, index/  (user-run commands 
 | Package | Responsibility | What goes here |
 |---|---|---|
 | `MailMcpServerApplication` | Entry point. Empty apart from command dispatch. | Nothing else. |
-| `config/` | Spring wiring. | `MailMcpProperties` (`mail-mcp.*`), `ConnectionsConfig` (loader + registry beans), `McpServerConfig`, `JsonConfig`, `SyncConfig` (`SyncService` with `Pandoc::locate`). |
+| `config/` | Spring wiring. | `MailMcpProperties` (`mail-mcp.*`), `ConnectionsConfig` (loader + registry beans), `JsonConfig`, `SyncConfig` (`SyncService` with `Pandoc::locate`). |
 | `connections/` | The connections file and the registry. | `ConnectionsFile` (JSON shape), `ConnectionsLoader`, `ConnectionDefinition`, `EnvironmentPlaceholders`, `Secret` (literal, `WindowsCredential` or `PasswordCommand`, asked for only at sign-in), `SecretUnavailableException`, `ConnectionType`, `AuthKind`, `ConnectionRegistry`, `MailConnection`, `MailConnectionFactory`. `MailConnection.openSource()` supplies a fresh lazy IMAP or EWS session, owned by its caller. |
 | `source/` (root) | Common mailbox session contract. | `MailSource`, `RemoteFolder`, `FolderChanges`, `RemoteMessageInfo`, `Downloaded`, `MessageUnavailableException` (GONE/TOO_LARGE leaves the session usable). |
 | `source/ews/` | Read-only EWS source and thin client. | `EwsMailSource`, `EwsClient`, `EwsOperation` (allow-list), `EwsXml` (envelope, parser settings), `EwsResponseReader` (StAX), `EwsTransport` + `HttpClient5EwsTransport`, result records (`EwsFolderNode`, `EwsFolderPage`, `EwsSyncPage`), `Ews*Exception`. See `docs/ews-source-agent.md`. |

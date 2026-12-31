@@ -162,6 +162,8 @@ them there too if you change the data directory or the connections file.
 - **Windows Credential Manager:** add the generic credentials under the same Windows user that
   runs the client. After changing a stored password, restart the server to clear its cached value.
   [Setup and password changes](connections.md#windows-credential-manager).
+- **Independent tool calls** can run concurrently in one session. Match replies by JSON-RPC
+  request ID. For dependent calls, wait for the first reply before sending the next request.
 - **Several clients at once** may run their own server processes over the same data directory.
   All of them read; only one process writes a connection at a time. `sync` returns
   `lockedByOtherProcess` when another process holds the write lock, including an offline command
