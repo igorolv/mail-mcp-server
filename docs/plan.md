@@ -13,7 +13,8 @@ version `0.1.0`. Related documents:
 
 Discussion history is in git history.
 
-**Status (2026-11-14): version `0.1.1` is published; the first version, `0.1.0`, was published on 2026-11-01 (Д18).** All three user mailboxes work: corporate Exchange (EWS), Mail.ru and Gmail
+**Release target (2026-12-31): [0.1.2](../.github/release-notes/v0.1.2.md).**
+All three user mailboxes work: corporate Exchange (EWS), Mail.ru and Gmail
 (IMAP). Implemented:
 
 - full and incremental synchronization;
@@ -32,7 +33,7 @@ Discussion history is in git history.
 - expansion of attached messages and archives (EML, ZIP, MSG, TNEF), and DOC/XLS/PPT text;
 - an optional secret filter in responses;
 - local sender counts with dates and folders;
-- ten MCP tools.
+- ten MCP tools with concurrent calls over stdio or optional Streamable HTTP.
 
 Features implemented but not yet checked on real mail are in section 2. Improvements are GitHub
 issues; the user moves the ones taken into a version to section 4.
@@ -166,8 +167,10 @@ MCP tools: folders.json, sync-status.json, index and message directories; no net
 ## 4. Version 0.1.0
 
 The first published version, licensed under Apache 2.0 (decisions of 2026-10-28), released on
-2026-11-01; `0.1.1` followed on 2026-11-14. The table lists work taken into the next version, now `0.1.2`; other improvements are
-GitHub issues, rejected ideas in [decisions.md](decisions.md).
+2026-11-01; `0.1.1` followed on 2026-11-14. Version `0.1.2` includes the JBang alias (Д39),
+MCP `2026-07-28` (Д40), optional Streamable HTTP (Д41), concurrent tool calls and Docker Compose.
+The table tracks remaining work, including verification after publication. Other improvements
+are GitHub issues, rejected ideas in [decisions.md](decisions.md).
 
 Status: ⬜ not started · 🔨 in progress. Size: S — hours, M — a brief for one session, L — several
 briefs. When work starts, mark the item 🔨 and write a brief in `docs/impl-tasks/`.

@@ -15,9 +15,10 @@ sign-in, tested on Mail.ru and Gmail. It downloads every message once, converts 
 attachments to Markdown on your machine, builds a Lucene search index, and answers the agent from
 that copy, so text inside PDF, Office and ZIP attachments is searchable in Russian and English.
 
-**Status:** version `0.1.1` is published. Checked end to end on Exchange 2013 (about 8
-thousand messages), Mail.ru (about 34 thousand) and Gmail with an app password. Developed and
-tested on Windows.
+**[What's new in 0.1.2](.github/release-notes/v0.1.2.md)**
+
+Developed and tested on Windows. End-to-end checks have covered Exchange 2013 (about 8,000
+messages), Mail.ru (about 34,000 messages) and Gmail with an app password.
 
 **Contents:** [Features](#features) ·
 [How it works](#how-it-works) ·
@@ -47,9 +48,11 @@ tested on Windows.
   it stops trying until you fix it, which reduces the risk of a domain lockout.
 - **Fast, and works offline.** The agent reads a local copy, so answers don't depend on the mail
   server. Sync runs only when you ask for it.
-- **Your mail stays on your machine.** No cloud service of its own: conversion and indexing are
-  local, and the local copy is unfiltered. Your AI client still sees what the tools return, and an
-  optional [secret filter](docs/security.md#secret-filter) masks passwords and codes in responses.
+- **Concurrent access.** Independent tool calls can run in parallel. With [Streamable HTTP](docs/clients.md#streamable-http),
+  clients share one server and sync continues when a client disconnects.
+- **Local storage and processing.** The server stores, converts and indexes mail locally.
+  The optional [secret filter](docs/security.md#secret-filter) masks passwords and codes in
+  responses to your AI client. Stored mail remains unfiltered.
 - **Several mailboxes, one server.** Passwords can stay out of the config, in Windows Credential
   Manager, a password manager or an environment variable ([connections](docs/connections.md)).
 
