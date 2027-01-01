@@ -127,14 +127,15 @@ Accepted briefs are kept in git history; remaining real-mail checks are in `docs
 section 2.
 
 Д42 uses IT-33 (`ee211af`) and the removal of user word groups (`29a4603`).
-IT-34 is retired. Run [RT-14](../research/RT-14-local-embedding-models.md) as a separate
-research session under its own brief. Start IT-35 after the user approves the model
-selection and IT-33 is reviewed, accepted and recorded. No step depends on a stash.
+IT-34 is retired. [RT-14](../research/RT-14-local-embedding-models.md) is complete and
+approved (`user2-small` default at `maxTokens = 4096` plus manual local ONNX models via
+`model.json`, 2027-01-01). Start IT-35 once IT-33 is reviewed, accepted and recorded.
+No step depends on a stash.
 
 | Brief | Scope | Dependency |
 |---|---|---|
 | [IT-33](IT-33-lucene-chunks.md) | Д42. In-memory splitting, Lucene BM25 and chunk reads | First stage |
-| [IT-35](IT-35-vector-hybrid-search.md) | Д42. Local model catalog, embeddings and hybrid search | Accepted IT-33 and approved RT-14 selection |
+| [IT-35](IT-35-vector-hybrid-search.md) | Д42. Local model catalog, manual models, embeddings and hybrid search | Accepted IT-33 (RT-14 approved 2027-01-01) |
 
 ## Rules for every implementation session
 
