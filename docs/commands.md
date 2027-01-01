@@ -18,7 +18,7 @@ it is `build\libs\mail-mcp-server.jar`.
 | Command | Network | What it does |
 |---|---|---|
 | `mail-sync <connection>` | yes, one sign-in | Synchronizes one mailbox and prints a line per folder |
-| `mail-reprocess <connection>` | no | Parses every stored message again, rewrites body and attachment text, reindexes |
+| `mail-reprocess <connection>` | no | Re-extracts attachments from saved MIME and replaces indexed chunks |
 | `mail-reindex <connection>` | no | Rebuilds the connection's search index from the files on disk |
 | `mail-analyze <word>...` | no | Shows how search analyzes words: Russian stems, word-forms rules, stop words |
 | `gmail-oauth <connection>` | yes, Google only | Gets the first Gmail OAuth2 consent in the browser and stores the refresh token |
@@ -137,8 +137,8 @@ Folders that are synchronized:
 java -jar mail-mcp-server.jar mail-reprocess work
 ```
 
-Converts every stored message again from its saved `message.eml`, offline: rewrites `body.md`, the
-attachment files and their Markdown text, and replaces the index entries. Run it after upgrading
+Converts each saved `message.eml` again offline, re-extracts original attachment files and
+replaces the indexed chunks. It reports unavailable originals. Run it after upgrading
 to a version that converts messages differently, for example one that extracts text from more
 attachment formats. Messages that failed to convert before are tried again; downloads that failed
 stay as they are.
@@ -161,15 +161,17 @@ can change the numbering of attachment file names.
 java -jar mail-mcp-server.jar mail-reindex work
 ```
 
-Rebuilds the connection's search index from the files on disk, offline. Converted messages use
-saved headers and Markdown without rewriting their content. Messages still in `downloaded` state
-are converted to finish interrupted processing, so pandoc is required. Failed messages receive
-metadata-only index entries; they are not retried. Incomplete directories without metadata are
-removed during recovery.
+Rebuilds the index offline. For converted messages it parses saved MIME and converts the
+body and saved original attachments in memory, leaving metadata and originals untouched.
+Old generated Markdown files are ignored. No archive migration is needed. A missing original
+produces a warning and the unavailable text is omitted. Restore missing files or use
+`mail-reprocess` to re-extract attachments from intact MIME. Rebuilding requires pandoc.
+Downloaded messages finish conversion. Failed messages keep metadata only. Recovery removes
+incomplete directories without metadata.
 
 Run it after editing the [word forms file](search.md#word-forms), or when a tool says the index
-was built by an older version (a requested sync rebuilds it as well). To regenerate text for
-already converted or failed messages with saved MIME, use `mail-reprocess`.
+was built by an older version (a requested sync rebuilds it as well). To retry failed conversions
+with saved MIME, use `mail-reprocess`.
 
 ```text
 Mail reindex (offline)

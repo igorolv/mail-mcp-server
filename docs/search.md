@@ -20,7 +20,10 @@ forms. The agent calls these tools itself; this page explains what to expect fro
 
 Search runs on the local Lucene index of one connection; it never contacts the mail server.
 
-- **Every word is required.** `договор поставка` finds messages that contain both words.
+- **Every word is required.** For `any`, all words must match one message's metadata or
+  one chunk with its subject, heading path and, for an attachment, its own filename.
+  `body` and `attachmentText` search only the selected source's text within a single chunk.
+  Terms in different chunks cannot combine. Phrases cannot cross fields or chunks.
 - **Quotes make a phrase:** `"акт сверки"`.
 - **Word forms match** in Russian and English: `договоры` finds `договора`, `contracts` finds
   `contract`. Russian uses the Snowball stemmer, English its own field.
@@ -40,7 +43,7 @@ date-only results when `query` is omitted.
 
 | Field | Searches |
 |---|---|
-| `any` | everything below |
+| `any` | message metadata or a single passage with context |
 | `subject` | the subject |
 | `body` | the message body |
 | `from` | sender address and name |
@@ -88,26 +91,36 @@ score and a snippet with the matches in `**bold**`. Pages default to 20 cards, a
 `total` is exact and `nextOffset` gives the next page. Repeat the same search arguments with
 `offset` set to `nextOffset`; a null `nextOffset` means there are no more pages.
 
-For `any`, the snippet comes from the body when the body matches, otherwise from the first
-matching attachment. `attachmentText` tries attachments first, even when the body matches.
-An attachment snippet identifies its source in `snippetAttachmentFile` (pass it to
-`getAttachment`) and `snippetAttachmentName`.
-The snippet may show only part of a multiword match, or fall back to body context without
-highlights when no matching passage is available.
+For text search, the highest BM25 score for each message wins. Repeated matches in other
+chunks do not add to the score. Metadata-only matches have no passage coordinates.
+A passage hit includes `snippetChunk` and may include a heading path (`breadcrumb`).
+An attachment hit also gives `snippetAttachmentFile` for lookup and `snippetAttachmentName`
+for display. The snippet may show only part of a match.
 
-`getMessage` returns headers, the body in chunks and the list of attachments. Its `nextOffset`
-continues only the body; headers and attachments are repeated. To read an attachment, use
-`getAttachment` with the same connection and message key and the entry's `file`, not its `name`
-or `path`. Continue attachment text using that tool's own `nextOffset`, keeping the connection,
-key and file. Message keys are local keys, not the `Message-ID` header.
+For example, suppose `search` returns the following fields for a hit on connection `work`.
 
-These tools read saved text without converting files on demand. Missing body or attachment text
-does not mean the original was empty; a message's `state` and `error` may explain missing content.
-An unreadable saved MIME can also leave the attachment list empty. An attachment's original
-may be available at `path` even without text; the path is absent if the original file is missing.
-Existing saved text remains readable even if current conversion limits would reject the file.
-Every card and message has a `localPath` to the message directory, so an agent with file access
-can open the original files directly.
+```json
+{"key":"3f2a0000-0000-0000-0000-000000000001","snippetAttachmentFile":"2__report.pdf","snippetChunk":4}
+```
+
+Open that passage directly with `getAttachment` and these arguments.
+
+```json
+{"connection":"work","key":"3f2a0000-0000-0000-0000-000000000001","file":"2__report.pdf","chunk":4}
+```
+
+For a body hit, use `getMessage` with the same connection, key and chunk. Each source starts at
+`chunk` 0 (the default). Both tools return `chunk`, `totalChunks`, optional `breadcrumb` and
+`nextChunk` when more text follows. To save a body, start at 0, follow `nextChunk` and concatenate
+`body` values without separators. Use `text` for an attachment. Chunks contain up to 16,000 UTF-16
+code units before optional filtering. A secret split across chunks can escape detection.
+
+`getMessage` repeats headers and ordered attachment descriptors with their own `totalChunks`.
+Use each exact `file` for lookup. An agent with file access can copy originals from available
+`path` values and find the message directory at `localPath`. Missing files have no attachment path.
+Text comes from the index even if the original has since disappeared. With no indexed text,
+chunk 0 returns a count of zero without text or continuation. Other out-of-range or negative
+chunks and unknown files are errors. Missing text can indicate a conversion failure.
 
 ## Copies of one message
 

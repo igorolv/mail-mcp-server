@@ -39,7 +39,7 @@ class SummarizeSendersToolsTest {
     private void put(MailIndex writer, String folder, List<Address> from, Instant date, String subject, String id) {
         String key = new UUID(0, ++nextKey).toString();
         writer.put(new MessageMeta(key, folder, "INBOX", key, 0, null, Instant.now(), MessageState.CONVERTED, null),
-                new MailMessage(subject, from, null, null, date, id, null, null, null), "Body", null);
+                new MailMessage(subject, from, null, null, date, id, null, null, null), mail.mcp.convert.MarkdownChunker.split(null, "Body"));
     }
 
     private static List<Address> from(String name, String address) { return List.of(new Address(name, address)); }
@@ -51,7 +51,7 @@ class SummarizeSendersToolsTest {
             put(writer, "f1", from("Help", "help@shop.example.com"), JUNE, "Ticket", "<3>");
             put(writer, "f1", from("Doe, Jane", "jane@other.example.org"), null, "Hello", "<4>");
             writer.put(new MessageMeta(new UUID(0, 99).toString(), "f1", "INBOX", "failed", 0, null, Instant.now(), MessageState.FAILED, "broken"),
-                    null, null, null);
+                    null, java.util.List.of());
             writer.commit();
         }
         var result = tools().summarizeSenders("local", null, null, null, null, null, null, null, null);

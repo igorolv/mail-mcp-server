@@ -20,11 +20,57 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MailIndexReaderTest {
     @TempDir Path dir;
 
+    @Test void filtersChunksWithoutJoin() {
+        var date = Instant.parse("2026-10-26T00:00:00Z");
+        var range = DateRange.parse("2026-10-26", "2026-10-27");
+        try (var writer = MailIndex.openWriter(dir)) {
+            putCopy(writer, "a", "f1", date, null, "User@example.com", "Info", "Needle");
+            putCopy(writer, "b", "f1", null, null, "user@example.com", "Info", "Needle");
+            putCopy(writer, "c", "f1", date, null, "other@example.com", "Info", "Needle");
+            for (String path : List.of("Inbox", "Moved", "Renamed")) {
+                String folder = path.equals("Inbox") ? "f1" : "f2";
+                writer.updateMetadata(new MessageMeta("a", folder, path, "a", 0, null,
+                        date, MessageState.CONVERTED, null));
+                writer.commit();
+                try (var r = MailIndexReader.open(dir).orElseThrow()) {
+                    assertThat(r.search("needle", SearchField.BODY, folder, 0, 10, null, range, "user@example.com").hits())
+                            .extracting(h -> h.card().key()).containsExactly("a");
+                    assertThat(r.entry("a").folder()).isEqualTo(path);
+                    assertThat(r.search("user@example.com needle", SearchField.ANY, null, 0, 10).total()).isZero();
+                    String other = folder.equals("f1") ? "f2" : "f1";
+                    assertThat(r.search("needle", SearchField.ANY, other, 0, 10, null, range, "user@example.com").total()).isZero();
+                }
+            }
+        }
+    }
+
+    @Test void requiresOneMatchingChunk() {
+        try (var writer = MailIndex.openWriter(dir)) {
+            var message = new MailMessage("Project", null, null, null, null, null, null, null,
+                    List.of(new AttachmentInfo("1__file", "ledger.txt", "text/plain", 1, null, false, null, null)));
+            writer.put(new MessageMeta("a", "f1", "Inbox", "1", 0, null, Instant.now(), MessageState.CONVERTED, null),
+                    message, List.of(new mail.mcp.model.MailChunk(null, 0, null, "Alpha"),
+                            new mail.mcp.model.MailChunk(null, 1, "Notes", "Beta"),
+                            new mail.mcp.model.MailChunk("1__file", 0, null, "Gamma")));
+        }
+        try (var r = MailIndexReader.open(dir).orElseThrow()) {
+            assertThat(r.search("project beta", SearchField.ANY, null, 0, 10).hits().getFirst().snippetChunk()).isOne();
+            assertThat(r.search("notes beta", SearchField.ANY, null, 0, 10).total()).isOne();
+            assertThat(r.search("ledger gamma", SearchField.ANY, null, 0, 10).total()).isOne();
+            for (String query : List.of("alpha beta", "alpha gamma", "\"alpha beta\"", "\"project alpha\"")) {
+                assertThat(r.search(query, SearchField.ANY, null, 0, 10).total()).isZero();
+            }
+            assertThat(r.search("project beta", SearchField.BODY, null, 0, 10).total()).isZero();
+            assertThat(r.search("ledger gamma", SearchField.ATTACHMENT_TEXT, null, 0, 10).total()).isZero();
+            assertThat(r.search("project", SearchField.ANY, null, 0, 10).hits().getFirst().snippetChunk()).isNull();
+        }
+    }
+
     private void putCopy(MailIndex writer, String key, String folder, Instant date,
                          String messageId, String from, String subject, String body) {
         writer.put(new MessageMeta(key, folder, "INBOX", key, 0, null, Instant.now(), MessageState.CONVERTED, null),
                 new MailMessage(subject, from == null ? null : List.of(new Address(null, from)), null, null,
-                        date, messageId, null, null, null), body, null);
+                        date, messageId, null, null, null), mail.mcp.convert.MarkdownChunker.split(null, body));
     }
 
     @Test void searchGroupsCopiesBeforePagingWithExactTotal() {
@@ -77,7 +123,7 @@ class MailIndexReaderTest {
                 putCopy(writer, "noSubject" + copy, "f1", date, "<Same>", "user@example.com", null, "Needle");
                 putCopy(writer, "blankSubject" + copy, "f1", date, "<Same>", "user@example.com", " ", "Needle");
                 writer.put(new MessageMeta("failed" + copy, "f1", "INBOX", "failed" + copy, 0, null,
-                        Instant.now(), MessageState.FAILED, "Unavailable"), null, "Needle", null);
+                        Instant.now(), MessageState.FAILED, "Unavailable"), null, mail.mcp.convert.MarkdownChunker.split(null, "Needle"));
             }
             writer.commit();
             try (var reader = MailIndexReader.open(dir).orElseThrow()) {
@@ -122,7 +168,7 @@ class MailIndexReaderTest {
             try (var reader = MailIndexReader.open(dir).orElseThrow()) {
                 var range = DateRange.parse("2026-10-26", "2026-10-27");
                 var page = reader.search(null, SearchField.ANY, null, 1, 1,
-                        text -> { throw new AssertionError("no snippets"); }, null, range);
+                        text -> { throw new AssertionError("no snippets"); }, range, null);
                 assertThat(page.total()).isEqualTo(2);
                 assertThat(page.hits()).extracting(h -> h.card().key()).containsExactly("a");
                 var hit = page.hits().getFirst();
@@ -133,8 +179,8 @@ class MailIndexReaderTest {
                 assertThat(hit.snippetAttachmentName()).isNull();
                 assertThat(reader.search(null, SearchField.ANY, null, 0, 10).hits())
                         .extracting(h -> h.card().key()).containsExactly("z", "a", "undated");
-                assertThat(reader.search(null, SearchField.ANY, null, 0, 1, null, null,
-                        DateRange.parse("2026-10-27", null)).total()).isZero();
+                assertThat(reader.search(null, SearchField.ANY, null, 0, 1, null,
+                        DateRange.parse("2026-10-27", null), null).total()).isZero();
             }
         }
     }
@@ -186,7 +232,7 @@ class MailIndexReaderTest {
                            String messageId, String inReplyTo, String... references) {
         writer.put(new MessageMeta(key, folder, "INBOX", key, 0, null, Instant.now(), MessageState.CONVERTED, null),
                 new MailMessage("Same subject", List.of(new Address("Name", "user@example.com")), null, null,
-                        date, messageId, inReplyTo, List.of(references), List.of()), "Unused body", "Unused attachment text");
+                        date, messageId, inReplyTo, List.of(references), List.of()), mail.mcp.convert.MarkdownChunker.split(null, "Unused body"));
     }
 
     @Test void threadFindsAncestorsDescendantsAndMissingParentSiblings() {
@@ -246,7 +292,7 @@ class MailIndexReaderTest {
             putThread(writer, "b", "f1", null, "<b>", null);
             putThread(writer, "deletedBridge", "f1", null, "<deleted>", "<a>", "<b>");
             writer.put(new MessageMeta("failed", "f1", "INBOX", "failed", 0, null, Instant.now(), MessageState.FAILED, "Unavailable"),
-                    null, null, null);
+                    null, java.util.List.of());
             writer.commit();
             writer.delete("deletedBridge");
             writer.commit();
@@ -291,13 +337,16 @@ class MailIndexReaderTest {
         writer.put(new MessageMeta(key, folder, "INBOX", key, 0, null, Instant.now(), MessageState.CONVERTED, null),
                 new MailMessage("Subject", List.of(new Address("Name", "user@example.com")), null, null,
                         date, null, null, null,
-                        List.of(new AttachmentInfo("1__a", "a", "text/plain", 1, null, false, null, null))), null, null);
+                        List.of(new AttachmentInfo("1__a", "a", "text/plain", 1, null, false, null, null))), java.util.List.of());
     }
 
     @Test void attachmentTextFieldFindsTheMessage() throws Exception {
         try (var writer = MailIndex.openWriter(dir)) {
             writer.put(new MessageMeta("a", "f1", "INBOX", "a", 0, null, Instant.now(), MessageState.CONVERTED, null),
-                    null, "Leading body", "Договоры поставки. Reporting results.");
+                    new MailMessage(null, null, null, null, null, null, null, null,
+                            List.of(new mail.mcp.model.AttachmentInfo("1__a", "a", "text/plain", 10, null, false, null, null))),
+                    List.of(new mail.mcp.model.MailChunk(null, 0, null, "Leading body"),
+                            new mail.mcp.model.MailChunk("1__a", 0, null, "Договоры поставки. Reporting results.")));
             writer.commit();
             try (var reader = MailIndexReader.open(dir).orElseThrow()) {
                 for (String query : List.of("договорами", "reports")) {
@@ -319,10 +368,10 @@ class MailIndexReaderTest {
         try (var writer = MailIndex.openWriter(dir)) {
             writer.put(new MessageMeta("a", "f1", "INBOX", "a", 0, null, Instant.now(), MessageState.CONVERTED, null),
                     new MailMessage("Subject", List.of(new Address("alice@example.org", "mallory@example.net")),
-                            null, null, null, null, null, null, List.of()), null, null);
+                            null, null, null, null, null, null, List.of()), java.util.List.of());
             writer.put(new MessageMeta("b", "f1", "INBOX", "b", 0, null, Instant.now(), MessageState.CONVERTED, null),
                     new MailMessage("Subject", List.of(new Address("Alice", "alice@example.org")),
-                            null, null, null, null, null, null, List.of()), null, null);
+                            null, null, null, null, null, null, List.of()), java.util.List.of());
             writer.commit();
             try (var reader = MailIndexReader.open(dir).orElseThrow()) {
                 for (var field : List.of(SearchField.FROM, SearchField.ANY)) {
@@ -338,7 +387,7 @@ class MailIndexReaderTest {
     @Test void fullAddressQueryStillFindsTheAddressInTheBody() {
         try (var writer = MailIndex.openWriter(dir)) {
             writer.put(new MessageMeta("a", "f1", "INBOX", "a", 0, null, Instant.now(), MessageState.CONVERTED, null),
-                    null, "Contact alice@example.org for details.", null);
+                    null, mail.mcp.convert.MarkdownChunker.split(null, "Contact alice@example.org for details."));
             writer.commit();
             try (var reader = MailIndexReader.open(dir).orElseThrow()) {
                 assertThat(reader.search("alice@example.org", SearchField.ANY, null, 0, 20).hits())
@@ -381,7 +430,7 @@ class MailIndexReaderTest {
     @Test void snippetMarksTheMatch() {
         try (var writer = MailIndex.openWriter(dir)) {
             writer.put(new MessageMeta("a", "f1", "INBOX", "a", 0, null, Instant.now(), MessageState.CONVERTED, null),
-                    null, "Обсудим договоры поставки. Reporting results.", null);
+                    null, mail.mcp.convert.MarkdownChunker.split(null, "Обсудим договоры поставки. Reporting results."));
             writer.commit();
             try (var reader = MailIndexReader.open(dir).orElseThrow()) {
                 assertThat(reader.search("договорами", SearchField.BODY, null, 0, 20).hits().getFirst().snippet())
@@ -443,6 +492,7 @@ class MailIndexReaderTest {
              var writer = new org.apache.lucene.index.IndexWriter(directory, new org.apache.lucene.index.IndexWriterConfig())) {
             for (int day : List.of(24, 25)) {
                 var document = new org.apache.lucene.document.Document();
+                document.add(new org.apache.lucene.document.StringField("type", "MESSAGE", org.apache.lucene.document.Field.Store.NO));
                 document.add(new org.apache.lucene.document.StringField("key", "old" + day, org.apache.lucene.document.Field.Store.YES));
                 document.add(new org.apache.lucene.document.StringField("ref", "f1/" + day, org.apache.lucene.document.Field.Store.YES));
                 long date = Instant.parse("2026-10-" + day + "T00:00:00Z").toEpochMilli();
@@ -498,10 +548,10 @@ class MailIndexReaderTest {
             put(w, "a", "f1", Instant.parse("2026-10-26T00:00:00Z")); put(w, "b", "f1", Instant.parse("2026-10-26T00:00:00Z")); put(w, "c", "f2", Instant.parse("2026-10-26T00:00:00Z")); w.commit();
             try (var r = MailIndexReader.open(dir).orElseThrow()) {
                 var range = mail.mcp.model.DateRange.parse("2026-10-26", "2026-10-27");
-                var page = r.search("subject", SearchField.SUBJECT, "f1", 1, 1, null, null, range);
+                var page = r.search("subject", SearchField.SUBJECT, "f1", 1, 1, null, range, null);
                 assertThat(page.total()).isEqualTo(2); assertThat(page.hits()).extracting(h -> h.card().key()).containsExactly("b");
-                assertThat(r.search("subject", SearchField.SUBJECT, "f1", 9, 1, null, null, range).hits()).isEmpty();
-                assertThat(r.search("subject", SearchField.SUBJECT, "f2", 0, 1, null, null, mail.mcp.model.DateRange.parse("2026-10-27", null)).total()).isZero();
+                assertThat(r.search("subject", SearchField.SUBJECT, "f1", 9, 1, null, range, null).hits()).isEmpty();
+                assertThat(r.search("subject", SearchField.SUBJECT, "f2", 0, 1, null, mail.mcp.model.DateRange.parse("2026-10-27", null), null).total()).isZero();
             }
         }
     }
@@ -509,7 +559,7 @@ class MailIndexReaderTest {
         try (var w = MailIndex.openWriter(dir)) {
             put(w, "b", "f1", Instant.parse("2026-10-26T00:00:00Z")); put(w, "a", "f2", Instant.parse("2026-10-26T00:00:00Z")); put(w, "c", "f1", Instant.parse("2026-10-27T00:00:00Z")); w.commit();
             try (var r = MailIndexReader.open(dir).orElseThrow()) {
-                var result = r.search(null, SearchField.ANY, null, 0, 10, text -> { throw new AssertionError("no snippets"); }, new mail.mcp.store.MessageStore(dir, new mail.mcp.config.JsonConfig().mailMcpObjectMapper()), mail.mcp.model.DateRange.parse("2026-10-26", null));
+                var result = r.search(null, SearchField.ANY, null, 0, 10, text -> { throw new AssertionError("no snippets"); }, mail.mcp.model.DateRange.parse("2026-10-26", null), null);
                 assertThat(result.hits()).extracting(h -> h.card().key()).containsExactly("c", "a", "b");
                 assertThat(result.hits()).allSatisfy(h -> { assertThat(h.score()).isZero(); assertThat(h.snippet()).isNull(); assertThat(h.snippetAttachmentFile()).isNull(); });
             }

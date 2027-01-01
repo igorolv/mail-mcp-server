@@ -65,6 +65,13 @@ in [results.md](results.md) and remove the corresponding row here once all its c
 when only part passes, retain only the remaining checks. The one check required before publishing
 `0.1.0` has passed (2026-11-01, [results.md](results.md)); the remaining checks happen during use.
 
+**Planned upgrade for Д42.** Once IT-33 ships, rebuild the index from saved originals
+with `mail-reindex <connection>` or the normal schema rebuild on sync. Keep existing
+metadata and cursors. No mandatory `mail-reprocess` or archive migration. Old Markdown
+files are ignored. Missing originals can prevent recovery of their text. Update clients
+to read by chunk. After IT-35, enabling vectors on an existing lexical index or changing
+the model requires a full reindex. These steps do not apply to the released version.
+
 For existing non-Gmail IMAP data, the first sync after Д32 can refresh labels on many messages:
 previously unknown labels become known lists, including empty lists. This reads saved content to
 replace index documents, without MIME downloads or conversion. Unchanged observations on later
@@ -96,6 +103,9 @@ runs do not repeat that work. The measured Mail.ru runs are in
 | Docker image, Д35 (`docs/clients.md`) | Optional: in a separate data directory with a password from `${VAR}`, run `mail-sync <connection>` through `ghcr.io/igorolv/mail-mcp-server` and confirm sign-in, downloads and conversion. Offline, a locally built image started, answered `listConnections` and `syncStatus` and wrote its log to the mounted directory | 2026-11-14; offline image check |
 
 ## 3. Design
+
+Sections 3.1–3.2 describe the released flow. The [planned Д42 design](storage-agent.md#planned-chunk-index)
+keeps that order and stores extracted text in Lucene.
 
 Principles and data flow. Details are in the engineering documents (section 3.3).
 
@@ -177,7 +187,7 @@ briefs. When work starts, mark the item 🔨 and write a brief in `docs/impl-tas
 Remove accepted items from the table: completed behavior is described in engineering and user
 documents, pending real-mail checks in section 2, history in git. Numbers are never reused;
 completed: Д1–Д12, Д17, Д18, Д21, Д22, Д24, Д25, Д26, Д28, Д29, Д30, Д31, Д32, Д33, Д34, Д37, Д40, Д41; next available:
-Д42.
+Д43.
 
 | ID | Improvement | Scope | Source | Size | Status |
 |---|---|---|---|---|---|
@@ -185,6 +195,7 @@ completed: Д1–Д12, Д17, Д18, Д21, Д22, Д24, Д25, Д26, Д28, Д29, Д3
 | Д36 | Tool descriptions: list cards first, open only chosen messages | Done: descriptions of `search`, `listMessages`, `getMessage`, documents. Remaining: the user repeats a real period review and records `getMessage` calls, characters returned, whether the important message was found and whether unopened messages were reported (2026-11-01 baseline: 338 calls, 1,032,524 characters) | [issue #1](https://github.com/igorolv/mail-mcp-server/issues/1) | S | 🔨 |
 | Д38 | Sync survives transient local storage failures | Done: retries for metadata and status JSON writes, retries of one message's download or conversion, a status write that fails no longer stops the run, a local failure is logged with its stack trace (MCP log and `mail-sync` stderr) and its result line names the exception class, `syncStatus` reports `interrupted` when no process holds the index write lock, `org.apache.poi.hsmf` set to `ERROR`. Remaining: review and one real long sync | user report 2026-11-11 | M | 🔨 |
 | Д39 | Start through JBang | Done: `jbang-catalog.json` with the alias `mail-mcp-server`, the release workflow job that points it at each release, documents; offline check of the `0.1.1` jar through JBang (2026-11-14): clean stdout, `listConnections`, `syncStatus`, `mail-analyze`. Remaining: the first release confirms that the workflow updates the catalog | user decision | S | 🔨 |
+| Д42 | Search and read individual mail passages | [IT-33](impl-tasks/IT-33-lucene-chunks.md) indexes chunks for BM25 and serves them through MCP. [IT-35](impl-tasks/IT-35-vector-hybrid-search.md) adds optional local vectors and hybrid search | [User decisions](decisions.md#2-current-decisions) | L | ⬜ |
 
 ## 5. Workflow
 

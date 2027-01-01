@@ -79,7 +79,7 @@ public final class MailReindexCommand {
             }
             try (var index = MailIndex.openWriter(selected.connectionDir(), true, forms)) {
                 var store = new MessageStore(selected.connectionDir(), new JsonConfig().mailMcpObjectMapper());
-                SyncRunner.restore(store, index, new MessageProcessor(store, pandoc), indexed -> {
+                SyncRunner.restore(store, index, new MessageProcessor(store, pandoc, out::println), indexed -> {
                     count[0] = indexed;
                     if (indexed % 1_000 == 0) { out.println("  " + indexed + " messages indexed"); }
                 });

@@ -1,56 +1,68 @@
 package mail.mcp.index;
 
-import mail.mcp.model.MessageMeta;
-import mail.mcp.model.MailMessage;
 import mail.mcp.model.Address;
+import mail.mcp.model.MailChunk;
+import mail.mcp.model.MailMessage;
+import mail.mcp.model.MessageMeta;
 import mail.mcp.store.MessageStore;
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.document.Document;
 import org.apache.lucene.document.Field;
-import org.apache.lucene.document.StoredField;
-import org.apache.lucene.document.SortedDocValuesField;
-import org.apache.lucene.util.BytesRef;
-import org.apache.lucene.document.StringField;
-import org.apache.lucene.document.TextField;
 import org.apache.lucene.document.LongPoint;
 import org.apache.lucene.document.NumericDocValuesField;
+import org.apache.lucene.document.SortedDocValuesField;
+import org.apache.lucene.document.StoredField;
+import org.apache.lucene.document.StringField;
+import org.apache.lucene.document.TextField;
 import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.index.Term;
 import org.apache.lucene.search.IndexSearcher;
-import org.apache.lucene.search.MatchAllDocsQuery;
 import org.apache.lucene.search.PrefixQuery;
+import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.store.FSDirectory;
 import org.apache.lucene.store.LockObtainFailedException;
+import org.apache.lucene.util.BytesRef;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.List;
 import java.util.function.IntConsumer;
 import java.util.stream.Collectors;
 
 /** Derived catalog for one connection, owned by the process holding Lucene's write lock. */
 public final class MailIndex implements AutoCloseable {
-    public static final String SCHEMA = "5";
+    public static final String SCHEMA = "6";
+    static final TermQuery MESSAGES = new TermQuery(new Term("type", "MESSAGE"));
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    public record Catalog(MailMessage message, Map<String, Integer> counts) {
+        public int count(String file) { return counts.getOrDefault(file == null ? "" : file, 0); }
+    }
+
+    static Catalog catalog(Document document) {
+        return JSON.readValue(document.get("catalog"), Catalog.class);
+    }
+
     private final FSDirectory directory;
     private final IndexWriter writer;
     private final WordForms forms;
     private final Analyzer analyzer;
-    private final boolean wordFormsChanged;
 
-    private MailIndex(FSDirectory directory, IndexWriter writer, WordForms forms, boolean wordFormsChanged) {
+    private MailIndex(FSDirectory directory, IndexWriter writer, WordForms forms) {
         this.directory = directory;
         this.writer = writer;
         this.forms = forms;
         this.analyzer = writer.getAnalyzer();
-        this.wordFormsChanged = wordFormsChanged;
     }
 
     public static MailIndex openWriter(Path connectionDir) {
@@ -67,12 +79,11 @@ public final class MailIndex implements AutoCloseable {
             FSDirectory directory = FSDirectory.open(path);
             try {
                 boolean current = false;
-                boolean wordFormsChanged = false;
                 if (DirectoryReader.indexExists(directory)) {
                     try (var reader = DirectoryReader.open(directory)) {
                         var data = reader.getIndexCommit().getUserData();
-                        wordFormsChanged = !java.util.Objects.equals(data.get("wordForms"), forms.hash());
-                        current = SCHEMA.equals(data.get("schema")) && !wordFormsChanged;
+                        current = SCHEMA.equals(data.get("schema"))
+                                && java.util.Objects.equals(data.get("wordForms"), forms.hash());
                     }
                 }
                 var analyzer = MailAnalyzers.analyzer(forms);
@@ -84,7 +95,7 @@ public final class MailIndex implements AutoCloseable {
                     if (!forms.empty()) { analyzer.close(); }
                     throw e;
                 }
-                var index = new MailIndex(directory, writer, forms, wordFormsChanged);
+                var index = new MailIndex(directory, writer, forms);
                 writer.setLiveCommitData(index.commitData().entrySet());
                 return index;
             } catch (IOException | RuntimeException e) {
@@ -110,11 +121,80 @@ public final class MailIndex implements AutoCloseable {
         } catch (IOException e) { return true; }
     }
 
-    /** Whether opening this writer replaced an existing catalog with different word rules. */
-    public boolean wordFormsChanged() { return wordFormsChanged; }
+    public void put(MessageMeta meta, MailMessage message, List<MailChunk> chunks) {
+        var counts = new HashMap<String, Integer>();
+        var documents = new ArrayList<Document>();
+        var order = new HashMap<String, Integer>();
+        if (message != null) {
+            for (var attachment : message.attachments()) { order.put(attachment.file(), order.size()); }
+        }
+        for (var chunk : chunks) {
+            counts.merge(chunk.file() == null ? "" : chunk.file(), 1, Integer::sum);
+            var doc = new Document();
+            doc.add(new StringField("type", "CHUNK", Field.Store.NO));
+            doc.add(new StringField("owner", meta.key(), Field.Store.YES));
+            doc.add(new SortedDocValuesField("keySort", new BytesRef(meta.key())));
+            doc.add(new NumericDocValuesField("chunkFolder", folderNumber(meta.folderKey())));
+            String source = chunk.file() == null ? "body" : "attachmentText";
+            doc.add(new StringField("source", source, Field.Store.YES));
+            doc.add(new StringField("ordinal", Integer.toString(chunk.ordinal()), Field.Store.YES));
+            text(doc, source, chunk.text());
+            unstoredText(doc, source + "_en", chunk.text());
+            text(doc, "breadcrumb", chunk.breadcrumb());
+            unstoredText(doc, "breadcrumb_en", chunk.breadcrumb());
+            if (message != null) {
+                unstoredText(doc, "subject", message.subject());
+                unstoredText(doc, "subject_en", message.subject());
+                for (var address : message.from()) {
+                    if (address.address() != null) {
+                        doc.add(new StringField("chunkSender", address.address().toLowerCase(java.util.Locale.ROOT), Field.Store.NO));
+                    }
+                }
+                if (message.date() != null) {
+                    long date = message.date().toEpochMilli();
+                    doc.add(new LongPoint("date", date));
+                    doc.add(new NumericDocValuesField("date", date));
+                }
+            }
+            if (chunk.file() != null) {
+                int position = order.get(chunk.file());
+                var attachment = message.attachments().get(position);
+                String name = attachment.name() == null || attachment.name().isBlank() ? chunk.file() : attachment.name();
+                doc.add(new StringField("file", chunk.file(), Field.Store.YES));
+                doc.add(new StoredField("position", position));
+                unstoredText(doc, "attachmentName", name);
+                unstoredText(doc, "attachmentFile", name);
+            }
+            documents.add(doc);
+        }
+        documents.addFirst(messageDocument(meta, new Catalog(message, counts)));
+        try { writer.updateDocuments(new Term("owner", meta.key()), documents); }
+        catch (IOException e) { throw new UncheckedIOException(e); }
+    }
 
-    public void put(MessageMeta meta, MailMessage message, String body, String attachmentText) {
+    static long folderNumber(String key) { return Long.parseLong(key.substring(1)); }
+
+    /** Update chunks first so an interruption leaves the old MESSAGE for reconciliation. */
+    public void updateMetadata(MessageMeta meta) {
+        var key = new Term("key", meta.key());
+        try (var reader = DirectoryReader.open(writer)) {
+            var searcher = new IndexSearcher(reader);
+            var previous = searcher.storedFields().document(searcher.search(new TermQuery(key), 1).scoreDocs[0].doc);
+            var catalog = catalog(previous);
+            var replacement = messageDocument(meta, catalog);
+            if (!catalog.counts().isEmpty() && !previous.get("ref").startsWith(meta.folderKey() + "/")) {
+                writer.updateNumericDocValue(new Term("owner", meta.key()), "chunkFolder", folderNumber(meta.folderKey()));
+            }
+            writer.updateDocument(key, replacement);
+        } catch (IOException e) { throw new UncheckedIOException(e); }
+    }
+
+    private static Document messageDocument(MessageMeta meta, Catalog catalog) {
+        var message = catalog.message();
         Document document = new Document();
+        document.add(new StringField("type", "MESSAGE", Field.Store.NO));
+        document.add(new StringField("owner", meta.key(), Field.Store.YES));
+        document.add(new StoredField("catalog", JSON.writeValueAsString(catalog)));
         document.add(new StringField("key", meta.key(), Field.Store.YES));
         document.add(new SortedDocValuesField("keySort", new BytesRef(meta.key())));
         document.add(new StringField("ref", meta.folderKey() + "/" + meta.ref(), Field.Store.YES));
@@ -163,12 +243,7 @@ public final class MailIndex implements AutoCloseable {
                 unstoredText(document, "attachmentFile", name);
             });
         }
-        text(document, "body", body);
-        unstoredText(document, "body_en", body);
-        unstoredText(document, "attachmentText", attachmentText);
-        unstoredText(document, "attachmentText_en", attachmentText);
-        try { writer.updateDocument(new Term("key", meta.key()), document); }
-        catch (IOException e) { throw new UncheckedIOException(e); }
+        return document;
     }
 
     private static void text(Document document, String field, String value) {
@@ -188,7 +263,7 @@ public final class MailIndex implements AutoCloseable {
     }
 
     public void delete(String key) {
-        try { writer.deleteDocuments(new Term("key", key)); }
+        try { writer.deleteDocuments(new Term("owner", key)); }
         catch (IOException e) { throw new UncheckedIOException(e); }
     }
 
@@ -209,8 +284,8 @@ public final class MailIndex implements AutoCloseable {
         try (var reader = DirectoryReader.open(writer)) {
             var searcher = new IndexSearcher(reader);
             Set<String> keys = new HashSet<>();
-            for (var hit : searcher.search(new MatchAllDocsQuery(), Math.max(1, reader.numDocs())).scoreDocs) {
-                keys.add(searcher.storedFields().document(hit.doc).get("key"));
+            for (var hit : searcher.search(MESSAGES, Math.max(1, searcher.count(MESSAGES))).scoreDocs) {
+                keys.add(searcher.storedFields().document(hit.doc, Set.of("key")).get("key"));
             }
             return keys;
         } catch (IOException e) { throw new UncheckedIOException(e); }
@@ -222,8 +297,8 @@ public final class MailIndex implements AutoCloseable {
             var searcher = new IndexSearcher(reader);
             Map<String, String> refs = new HashMap<>();
             var query = new PrefixQuery(new Term("ref", prefix));
-            for (var hit : searcher.search(query, Math.max(1, reader.numDocs())).scoreDocs) {
-                Document document = searcher.storedFields().document(hit.doc);
+            for (var hit : searcher.search(query, Math.max(1, searcher.count(query))).scoreDocs) {
+                Document document = searcher.storedFields().document(hit.doc, Set.of("ref", "key"));
                 refs.put(document.get("ref").substring(prefix.length()), document.get("key"));
             }
             return refs;
@@ -240,8 +315,9 @@ public final class MailIndex implements AutoCloseable {
             var searcher = new IndexSearcher(reader);
             Map<String, IndexedObservation> observations = new HashMap<>();
             var query = new PrefixQuery(new Term("ref", prefix));
-            for (var hit : searcher.search(query, Math.max(1, reader.numDocs())).scoreDocs) {
-                Document document = searcher.storedFields().document(hit.doc);
+            for (var hit : searcher.search(query, Math.max(1, searcher.count(query))).scoreDocs) {
+                Document document = searcher.storedFields().document(hit.doc,
+                        Set.of("ref", "key", "read", "flagged", "labels", "stableId"));
                 observations.put(document.get("ref").substring(prefix.length()), new IndexedObservation(
                         document.get("key"), flag(document.get("read")), flag(document.get("flagged")),
                         splitLabels(document.get("labels")), document.get("stableId")));
@@ -256,8 +332,8 @@ public final class MailIndex implements AutoCloseable {
             var searcher = new IndexSearcher(reader);
             Set<String> keys = new HashSet<>();
             var query = new org.apache.lucene.search.TermQuery(new Term("stableId", stableId));
-            for (var hit : searcher.search(query, Math.max(1, reader.numDocs())).scoreDocs) {
-                keys.add(searcher.storedFields().document(hit.doc).get("key"));
+            for (var hit : searcher.search(query, Math.max(1, searcher.count(query))).scoreDocs) {
+                keys.add(searcher.storedFields().document(hit.doc, Set.of("key")).get("key"));
             }
             return keys;
         } catch (IOException e) { throw new UncheckedIOException(e); }
@@ -281,8 +357,8 @@ public final class MailIndex implements AutoCloseable {
                     .add(new org.apache.lucene.search.TermQuery(new Term("fingerprintId", messageId)),
                             org.apache.lucene.search.BooleanClause.Occur.SHOULD)
                     .build();
-            for (var hit : searcher.search(query, Math.max(1, reader.numDocs())).scoreDocs) {
-                keys.add(searcher.storedFields().document(hit.doc).get("key"));
+            for (var hit : searcher.search(query, Math.max(1, searcher.count(query))).scoreDocs) {
+                keys.add(searcher.storedFields().document(hit.doc, Set.of("key")).get("key"));
             }
             return keys;
         } catch (IOException e) { throw new UncheckedIOException(e); }
@@ -307,6 +383,11 @@ public final class MailIndex implements AutoCloseable {
 
     /** @param checked running count of documents compared with their meta.json; called only when checkMetadata is true */
     public List<String> reconcile(MessageStore store, boolean checkMetadata, IntConsumer checked) {
+        return reconcile(store, checkMetadata, checked, new HashSet<>());
+    }
+
+    /** Existing entries needing metadata replacement are also collected in changedKeys. */
+    public List<String> reconcile(MessageStore store, boolean checkMetadata, IntConsumer checked, Set<String> changedKeys) {
         Set<String> diskKeys = new HashSet<>(store.keys());
         if (!checkMetadata) {
             Set<String> indexedKeys = keys();
@@ -322,10 +403,9 @@ public final class MailIndex implements AutoCloseable {
             }
         }
         Set<String> indexedKeys = new HashSet<>();
-        Set<String> changedKeys = new HashSet<>();
         try (var reader = DirectoryReader.open(writer)) {
             var searcher = new IndexSearcher(reader);
-            for (var hit : searcher.search(new MatchAllDocsQuery(), Math.max(1, reader.numDocs())).scoreDocs) {
+            for (var hit : searcher.search(MESSAGES, Math.max(1, searcher.count(MESSAGES))).scoreDocs) {
                 var document = searcher.storedFields().document(hit.doc);
                 String key = document.get("key");
                 indexedKeys.add(key);

@@ -49,7 +49,7 @@ class MailToolsTest {
                 store.writeMeta(meta);
                 var processed = new MessageProcessor(store, new Pandoc("unused")).process(meta);
                 assertThat(processed.meta().state()).isEqualTo(MessageState.CONVERTED);
-                index.put(processed.meta(), processed.message(), processed.body(), processed.attachmentText());
+                index.put(processed.meta(), processed.message(), processed.chunks());
             }
             index.commit();
         }
@@ -62,76 +62,75 @@ class MailToolsTest {
         store.writeMeta(new MessageMeta(meta.key(), meta.folderKey(), meta.folder(), meta.ref(), meta.size(), meta.sha256(),
                 meta.downloadedAt(), meta.state(), meta.error(), meta.fingerprint(), meta.read(), meta.flagged(),
                 "900", List.of("Inbox", "Sent")));
-        assertThat(tools.getMessage("local", key, null, null).labels()).containsExactly("Inbox", "Sent");
-        assertThat(tools.getMessage("local", keys.get(1), null, null).labels()).isNull();
+        try (var index = MailIndex.openWriter(dir)) { index.updateMetadata(store.readMeta(key).orElseThrow()); }
+        assertThat(tools.getMessage("local", key, null).labels()).containsExactly("Inbox", "Sent");
+        assertThat(tools.getMessage("local", keys.get(1), null).labels()).isNull();
     }
 
-    @Test void getAttachmentChunksTheText() throws Exception {
+    @Test void readsChunksAndPreservesOriginalPaths() throws Exception {
         String key = keys.getFirst();
-        var attachment = tools.getMessage("local", key, null, null).attachments().getFirst();
-        Path markdown = Path.of(attachment.path() + ".md");
-        String expected = "Attachment text 😀 конец";
-        Files.writeString(markdown, expected);
+        var meta = store.readMeta(key).orElseThrow();
+        var message = new MessageProcessor(store, new Pandoc("unused")).load(meta).message();
+        String file = message.attachments().getFirst().file();
+        String expected = "Attachment text 😀 конец ".repeat(1700);
+        var chunks = new java.util.ArrayList<>(mail.mcp.convert.MarkdownChunker.split(null, expected));
+        chunks.addAll(mail.mcp.convert.MarkdownChunker.split(file, expected));
+        try (var index = MailIndex.openWriter(dir)) { index.put(meta, message, chunks); }
+        var body = new StringBuilder();
         var text = new StringBuilder();
-        Integer offset = 0;
+        Integer n = null;
         do {
-            var chunk = tools.getAttachment("local", key, attachment.file(), offset, 3);
-            assertThat(chunk.key()).isEqualTo(key);
-            assertThat(chunk.file()).isEqualTo(attachment.file());
-            assertThat(chunk.name()).isEqualTo(attachment.name());
-            assertThat(chunk.contentType()).isEqualTo(attachment.contentType());
-            assertThat(chunk.size()).isEqualTo(attachment.size());
-            assertThat(chunk.path()).isEqualTo(attachment.path());
-            assertThat(chunk.textPath()).isEqualTo(markdown.toString());
-            assertThat(chunk.offset()).isEqualTo(offset);
-            assertThat(chunk.textLength()).isEqualTo(expected.length());
-            assertThat(chunk.text()).hasSizeLessThanOrEqualTo(3);
-            text.append(chunk.text());
-            offset = chunk.nextOffset();
-        } while (offset != null);
+            var result = tools.getMessage("local", key, n);
+            var ref = result.attachments().getFirst();
+            assertThat(Path.of(result.localPath())).isEqualTo(store.messageDir(key));
+            assertThat(Path.of(ref.path())).isRegularFile();
+            var part = tools.getAttachment("local", key, file, n);
+            assertThat(part.path()).isEqualTo(ref.path());
+            assertThat(part.name()).isEqualTo(ref.name());
+            assertThat(part.size()).isEqualTo(ref.size());
+            assertThat(part.contentType()).isEqualTo(ref.contentType());
+            assertThat(part.chunk()).isEqualTo(result.chunk()).isEqualTo(n == null ? 0 : n);
+            assertThat(part.totalChunks()).isEqualTo(ref.totalChunks()).isEqualTo(result.totalChunks()).isGreaterThan(1);
+            body.append(result.body());
+            text.append(part.text());
+            n = result.nextChunk();
+            assertThat(part.nextChunk()).isEqualTo(n);
+        } while (n != null);
+        assertThat(body.toString()).isEqualTo(expected);
         assertThat(text.toString()).isEqualTo(expected);
-        var beyond = tools.getAttachment("local", key, attachment.file(), Integer.MAX_VALUE, 10);
-        assertThat(beyond.text()).isEmpty();
-        assertThat(beyond.nextOffset()).isNull();
-        Files.writeString(markdown, "x".repeat(100_001));
-        assertThat(tools.getAttachment("local", key, attachment.file(), null, null).text()).hasSize(20_000);
-        assertThat(tools.getAttachment("local", key, attachment.file(), 0, Integer.MAX_VALUE).text()).hasSize(100_000);
-        assertThatThrownBy(() -> tools.getAttachment("local", key, attachment.file(), -1, 10))
-                .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> tools.getAttachment("local", key, attachment.file(), 0, 0))
-                .isInstanceOf(IllegalArgumentException.class);
-        Files.delete(markdown);
-        var absent = tools.getAttachment("local", key, attachment.file(), 0, 10);
+        Files.delete(store.messageDir(key).resolve("attachments").resolve(file));
+        assertThat(tools.getAttachment("local", key, file, 1).path()).isNull();
+        assertThat(tools.getAttachment("local", key, file, 1).text()).isNotBlank();
+        try (var index = MailIndex.openWriter(dir)) { index.put(meta, message, List.of()); }
+        var empty = tools.getMessage("local", key, 0);
+        assertThat(empty.totalChunks()).isZero();
+        assertThat(empty.nextChunk()).isNull();
+        assertThat(empty.body()).isNull();
+        var absent = tools.getAttachment("local", key, file, 0);
+        assertThat(absent.totalChunks()).isZero();
         assertThat(absent.text()).isNull();
-        assertThat(absent.textPath()).isNull();
-        assertThat(absent.textLength()).isZero();
-        assertThat(absent.nextOffset()).isNull();
-        String json = new JsonConfig().mailMcpObjectMapper().writeValueAsString(absent);
-        assertThat(json).doesNotContain("\"text\"", "\"textPath\"");
+        assertThat(absent.nextChunk()).isNull();
+        for (int bad : List.of(-1, 1, Integer.MAX_VALUE)) {
+            assertThatThrownBy(() -> tools.getMessage("local", key, bad)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> tools.getAttachment("local", key, file, bad)).isInstanceOf(IllegalArgumentException.class);
+        }
     }
 
     @Test void getAttachmentRejectsUnknownFile() {
         String key = keys.getFirst();
-        var ownFiles = tools.getMessage("local", key, null, null).attachments().stream().map(a -> a.file()).toList();
-        String other = tools.getMessage("local", keys.getLast(), null, null).attachments().stream()
+        var ownFiles = tools.getMessage("local", key, null).attachments().stream().map(a -> a.file()).toList();
+        String other = tools.getMessage("local", keys.getLast(), null).attachments().stream()
                 .map(a -> a.file()).filter(file -> !ownFiles.contains(file)).findFirst().orElseThrow();
         for (String file : List.of("missing", "..\\..\\x", other)) {
-            assertThatThrownBy(() -> tools.getAttachment("local", key, file, null, null))
+            assertThatThrownBy(() -> tools.getAttachment("local", key, file, null))
                     .isInstanceOf(IllegalArgumentException.class);
         }
-        assertThatThrownBy(() -> tools.getAttachment("local", key, null, null, null))
+        assertThatThrownBy(() -> tools.getAttachment("local", key, null, null))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
-    @Test void getMessageShowsTextPath() throws Exception {
-        String key = keys.getFirst();
-        var attachment = tools.getMessage("local", key, null, null).attachments().getFirst();
-        Path markdown = Path.of(attachment.path() + ".md");
-        Files.writeString(markdown, "Saved text");
-        assertThat(tools.getMessage("local", key, null, null).attachments().getFirst().textPath())
-                .isEqualTo(markdown.toString());
-        Files.delete(markdown);
-        assertThat(tools.getMessage("local", key, null, null).attachments().getFirst().textPath()).isNull();
+    private void publish(mail.mcp.sync.Processed p) {
+        try (var index = MailIndex.openWriter(dir)) { index.put(p.meta(), p.message(), p.chunks()); }
     }
 
     private String archiveMessage() throws Exception {
@@ -146,44 +145,40 @@ class MailToolsTest {
                 "Content-Type: application/zip\r\nContent-Disposition: attachment; filename=archive.zip\r\n"
                         + "Content-Transfer-Encoding: base64\r\n\r\n"
                         + java.util.Base64.getEncoder().encodeToString(bytes.toByteArray()));
-        new MessageProcessor(store, new Pandoc("unused")).process(store.readMeta(key).orElseThrow());
+        publish(new MessageProcessor(store, new Pandoc("unused")).process(store.readMeta(key).orElseThrow()));
         return key;
     }
 
     @Test void getMessageShowsArchiveEntriesWithParent() throws Exception {
         String key = archiveMessage();
-        var result = tools.getMessage("local", key, null, null);
+        var result = tools.getMessage("local", key, null);
         assertThat(result.attachments()).extracting(a -> a.file()).containsExactly("1__archive.zip", "2__entry.txt");
         assertThat(result.attachments().getFirst().parent()).isNull();
         var entry = result.attachments().getLast();
         assertThat(entry.parent()).isEqualTo("1__archive.zip");
         assertThat(entry.name()).isEqualTo("folder/entry.txt");
         assertThat(Path.of(entry.path())).isRegularFile();
-        assertThat(Path.of(entry.textPath())).isRegularFile();
+        assertThat(entry.totalChunks()).isOne();
         var mapper = new JsonConfig().mailMcpObjectMapper();
         assertThat(mapper.writeValueAsString(entry)).contains("\"parent\":\"1__archive.zip\"");
         assertThat(mapper.writeValueAsString(result.attachments().getFirst())).doesNotContain("\"parent\"");
         Files.delete(Path.of(entry.path()));
-        Files.delete(Path.of(entry.textPath()));
-        entry = tools.getMessage("local", key, null, null).attachments().getLast();
+        entry = tools.getMessage("local", key, null).attachments().getLast();
         assertThat(entry.parent()).isEqualTo("1__archive.zip");
         assertThat(entry.path()).isNull();
-        assertThat(entry.textPath()).isNull();
         assertThat(store.messageDir(key).resolve("attachments/2__entry.txt")).doesNotExist();
     }
 
     @Test void getAttachmentReadsArchiveEntry() throws Exception {
         String key = archiveMessage();
-        var entry = tools.getMessage("local", key, null, null).attachments().getLast();
-        var result = tools.getAttachment("local", key, entry.file(), 8, 6);
+        var entry = tools.getMessage("local", key, null).attachments().getLast();
+        var result = tools.getAttachment("local", key, entry.file(), 0);
         assertThat(result.file()).isEqualTo("2__entry.txt");
         assertThat(result.name()).isEqualTo("folder/entry.txt");
         assertThat(result.path()).isEqualTo(entry.path());
-        assertThat(result.textPath()).isEqualTo(entry.textPath());
-        assertThat(result.text()).isEqualTo("needle");
-        assertThat(result.nextOffset()).isEqualTo(14);
-        assertThat(result.textLength()).isEqualTo("Archive needle text".length());
-        assertThatThrownBy(() -> tools.getAttachment("local", key, "folder/entry.txt", null, null))
+        assertThat(result.text()).isEqualTo("Archive needle text");
+        assertThat(result.nextChunk()).isNull();
+        assertThatThrownBy(() -> tools.getAttachment("local", key, "folder/entry.txt", null))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -195,23 +190,24 @@ class MailToolsTest {
             Files.copy(mail.mcp.OutlookFixtures.fixture(id), directory.resolve(MessageStore.MESSAGE_FILE),
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             var processed = new MessageProcessor(store, new Pandoc("pandoc")).process(store.readMeta(key).orElseThrow());
-            var result = tools.getMessage("local", key, null, null);
+            publish(processed);
+            var result = tools.getMessage("local", key, null);
             assertThat(result.attachments()).hasSize(id.equals("M09") ? 4 : 2);
             for (int i = 0; i < result.attachments().size(); i++) {
                 var entry = result.attachments().get(i);
                 var expected = processed.message().attachments().get(i);
                 assertThat(entry.file()).isEqualTo(expected.file());
                 assertThat(entry.parent()).isEqualTo(expected.parent());
-                var actual = tools.getAttachment("local", key, entry.file(), null, null);
+                var actual = tools.getAttachment("local", key, entry.file(), null);
                 assertThat(actual.path()).isEqualTo(entry.path());
                 assertThat(Files.size(Path.of(actual.path()))).isEqualTo(expected.size());
-                if (entry.textPath() != null) { assertThat(actual.text()).isEqualTo(Files.readString(Path.of(entry.textPath()))); }
+                assertThat(actual.totalChunks()).isEqualTo(entry.totalChunks());
             }
             var child = result.attachments().getLast();
             assertThat(child.parent()).isEqualTo(id.equals("M09") ? "3__package.zip" : "1__winmail.dat");
             if (id.equals("M10")) {
                 assertThat(child.name()).isEqualTo("Длинное имя вложения для учебного письма.txt");
-                assertThat(tools.getAttachment("local", key, child.file(), null, null).text()).isNotBlank();
+                assertThat(tools.getAttachment("local", key, child.file(), null).text()).isNotBlank();
             }
         }
     }
@@ -220,19 +216,17 @@ class MailToolsTest {
         String key = keys.getFirst();
         var directory = store.messageDir(key);
         Files.write(directory.resolve(MessageStore.MESSAGE_FILE), mail.mcp.LegacyOfficeFixtures.message());
-        new MessageProcessor(store, new Pandoc("unused")).process(store.readMeta(key).orElseThrow());
-        var message = tools.getMessage("local", key, null, null);
+        publish(new MessageProcessor(store, new Pandoc("unused")).process(store.readMeta(key).orElseThrow()));
+        var message = tools.getMessage("local", key, null);
         assertThat(message.state()).isEqualTo("converted");
         assertThat(message.attachments()).hasSize(4);
         for (var entry : message.attachments().subList(0, 3)) {
-            var result = tools.getAttachment("local", key, entry.file(), null, null);
+            var result = tools.getAttachment("local", key, entry.file(), null);
             assertThat(result.file()).isEqualTo(entry.file());
             assertThat(result.path()).isEqualTo(entry.path());
-            assertThat(result.textPath()).isEqualTo(entry.textPath());
-            assertThat(result.text()).isEqualTo(Files.readString(Path.of(entry.textPath())));
-            assertThat(result.textLength()).isEqualTo(result.text().length());
+            assertThat(result.text()).isNotBlank();
         }
-        assertThat(tools.getAttachment("local", key, "4__broken.doc", null, null).text()).isNull();
+        assertThat(tools.getAttachment("local", key, "4__broken.doc", null).text()).isNull();
     }
 
     @Test void listFoldersCountsMessagesAndShowsSynced() {
@@ -263,47 +257,23 @@ class MailToolsTest {
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Unknown folder");
     }
 
-    @Test void limitAndMaxCharsAreCapped() throws Exception {
+    @Test void listLimitIsCapped() throws Exception {
         try (var index = MailIndex.openWriter(dir)) {
             for (int i = 0; i < 201; i++) {
                 index.put(new MessageMeta(store.newKey(), "f1", "INBOX", "extra" + i, 0, null,
-                        Instant.now(), MessageState.FAILED, "synthetic"), null, null, null);
+                        Instant.now(), MessageState.FAILED, "synthetic"), null, java.util.List.of());
             }
             index.commit();
         }
         assertThat(tools.listMessages("local", "f1", null, 1000).messages()).hasSize(200);
         assertThat(tools.listMessages("local", "f1", null, null).messages()).hasSize(50);
-        Files.writeString(store.messageDir(keys.getFirst()).resolve(MessageStore.BODY_FILE), "x".repeat(100_001));
-        assertThat(tools.getMessage("local", keys.getFirst(), null, Integer.MAX_VALUE).body()).hasSize(100_000);
-        assertThat(tools.getMessage("local", keys.getFirst(), null, null).body()).hasSize(20_000);
         assertThatThrownBy(() -> tools.listMessages("local", "f1", -1, null)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> tools.listMessages("local", "f1", 0, 0)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> tools.getMessage("local", keys.getFirst(), -1, 10)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> tools.getMessage("local", keys.getFirst(), 0, 0)).isInstanceOf(IllegalArgumentException.class);
-    }
-
-    @Test void getMessageChunksTheBody() throws Exception {
-        String key = keys.getFirst();
-        String expected = Files.readString(store.messageDir(key).resolve(MessageStore.BODY_FILE));
-        StringBuilder body = new StringBuilder();
-        Integer offset = 0;
-        do {
-            var chunk = tools.getMessage("local", key, offset, 10);
-            assertThat(chunk.body()).hasSizeLessThanOrEqualTo(10);
-            assertThat(chunk.bodyLength()).isEqualTo(expected.length());
-            assertThat(chunk.offset()).isEqualTo(offset);
-            body.append(chunk.body());
-            offset = chunk.nextOffset();
-        } while (offset != null);
-        assertThat(body.toString()).isEqualTo(expected);
-        var beyond = tools.getMessage("local", key, Integer.MAX_VALUE, 10);
-        assertThat(beyond.body()).isEmpty();
-        assertThat(beyond.nextOffset()).isNull();
     }
 
     @Test void getMessageListsAttachmentPaths() {
         for (String key : keys) {
-            var message = tools.getMessage("local", key, null, null);
+            var message = tools.getMessage("local", key, null);
             assertThat(message.subject()).isNotBlank();
             assertThat(message.from()).isNotEmpty();
             assertThat(message.attachments()).isNotEmpty().allSatisfy(a -> {
@@ -315,33 +285,32 @@ class MailToolsTest {
 
     @Test void invalidOrUnknownKeyIsRejected() {
         for (String key : List.of("..\\..\\x", store.newKey())) {
-            assertThatThrownBy(() -> tools.getMessage("local", key, null, null)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> tools.getMessage("local", key, null)).isInstanceOf(IllegalArgumentException.class);
         }
     }
 
     @Test void missingOrInvalidMimeStillReturnsMetadataAndBody() throws Exception {
         String key = keys.getFirst();
         var directory = store.messageDir(key);
-        String body = Files.readString(directory.resolve(MessageStore.BODY_FILE));
+        String body = tools.getMessage("local", key, 0).body();
         Files.writeString(directory.resolve(MessageStore.MESSAGE_FILE),
                 "Content-Type: text/plain; charset=not-a-charset\r\n\r\nBody");
-        var invalid = tools.getMessage("local", key, null, null);
-        assertThat(invalid.subject()).isNull();
+        var invalid = tools.getMessage("local", key, null);
+        assertThat(invalid.subject()).isNotNull();
         assertThat(invalid.body()).isEqualTo(body);
         assertThat(invalid.state()).isEqualTo("converted");
         Files.delete(directory.resolve(MessageStore.MESSAGE_FILE));
-        Files.delete(directory.resolve(MessageStore.BODY_FILE));
-        var absent = tools.getMessage("local", key, null, null);
-        assertThat(absent.body()).isNull();
-        assertThat(absent.bodyLength()).isZero();
-        assertThat(absent.nextOffset()).isNull();
+        var absent = tools.getMessage("local", key, null);
+        assertThat(absent.body()).isEqualTo(body);
+        assertThat(absent.totalChunks()).isOne();
+        assertThat(absent.nextChunk()).isNull();
     }
 
     @Test void missingAttachmentHasNoPath() throws Exception {
         String key = keys.getFirst();
-        var first = tools.getMessage("local", key, null, null).attachments().getFirst();
+        var first = tools.getMessage("local", key, null).attachments().getFirst();
         Files.delete(Path.of(first.path()));
-        assertThat(tools.getMessage("local", key, null, null).attachments().getFirst().path()).isNull();
+        assertThat(tools.getMessage("local", key, null).attachments().getFirst().path()).isNull();
     }
 
     @Test void listMessagesDateBoundsPreserveUnfilteredBehavior() throws Exception {
@@ -368,19 +337,19 @@ class MailToolsTest {
             store.writeMeta(meta);
             try (var index = MailIndex.openWriter(dir)) {
                 var loaded = new MessageProcessor(store, new Pandoc("unused")).load(meta);
-                index.put(meta, loaded.message(), loaded.body(), loaded.attachmentText());
+                index.put(meta, loaded.message(), loaded.chunks());
                 index.commit();
                 var card = tools.listMessages("local", "f1", null, null).messages().stream()
                         .filter(c -> c.key().equals(key)).findFirst().orElseThrow();
                 assertThat(card.read()).isEqualTo(value);
                 assertThat(card.flagged()).isEqualTo(value);
-                // Metadata changes are visible to getMessage before the next committed index update.
+                // Reads stay on the last committed snapshot.
                 store.writeMeta(new MessageMeta(key, "f1", "INBOX", meta.ref(), 0, null, meta.downloadedAt(),
                         MessageState.FAILED, "Synthetic failure", null, value, value));
                 Files.writeString(store.messageDir(key).resolve(MessageStore.MESSAGE_FILE),
                         "Content-Type: multipart/mixed; boundary=missing\r\n\r\nnot a multipart");
-                var result = tools.getMessage("local", key, null, null);
-                assertThat(result.subject()).isNull();
+                var result = tools.getMessage("local", key, null);
+                assertThat(result.state()).isEqualTo("converted");
                 assertThat(result.read()).isEqualTo(value);
                 assertThat(result.flagged()).isEqualTo(value);
             }

@@ -123,12 +123,23 @@ class MailReindexCommandTest {
         return meta;
     }
 
-    @Test void reindexRebuildsHeadersAndBodyWithoutTheNetwork() throws Exception {
+    @Test void rebuildsChunksFromOriginals() throws Exception {
         configuration();
-        var converted = save("Subject: Converted header\r\nFrom: Sender <sender@example.com>\r\n\r\nOriginal body");
+        var converted = save("Subject: Converted header\r\nFrom: Sender <sender@example.com>\r\n"
+                + "Content-Type: multipart/mixed; boundary=parts\r\n\r\n"
+                + "--parts\r\nContent-Type: text/plain\r\n\r\nOriginal body\r\n"
+                + "--parts\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=notes.txt\r\n\r\n"
+                + "Original attachment\r\n--parts--\r\n");
         new MessageProcessor(store(), new Pandoc("unused")).process(converted);
-        // Converted entries must load the saved body instead of reconverting the MIME.
-        var bodyFile = store().messageDir(converted.key()).resolve(MessageStore.BODY_FILE);
+        var directoryPath = store().messageDir(converted.key());
+        var metadata = directoryPath.resolve("meta.json");
+        var original = directoryPath.resolve("attachments/1__notes.txt");
+        Files.writeString(original, "Local attachment");
+        Files.writeString(directoryPath.resolve("attachments/1__notes.txt.md"), "Obsolete attachment");
+        var savedMeta = Files.readString(metadata);
+        var savedTime = Files.getLastModifiedTime(metadata);
+        // Legacy sidecars are ignored and left alone.
+        var bodyFile = store().messageDir(converted.key()).resolve("body.md");
         Files.writeString(bodyFile, "Preserved markdown body");
         var downloaded = save("Subject: Downloaded header\r\n\r\nDownloaded content");
         var failed = save(null);
@@ -138,13 +149,24 @@ class MailReindexCommandTest {
         String incomplete = store().newKey();
         store().createMessageDir(incomplete);
         try (var index = MailIndex.openWriter(temp.resolve("test"))) {
-            index.put(converted, null, "Stale data", null);
+            index.put(converted, null, mail.mcp.convert.MarkdownChunker.split(null, "Stale data"));
             index.put(new MessageMeta(store().newKey(), "f1", "INBOX", "stale", 0, null, Instant.now(),
-                    MessageState.DOWNLOADED, null), null, "Stale data", null);
+                    MessageState.DOWNLOADED, null), null, mail.mcp.convert.MarkdownChunker.split(null, "Stale data"));
+        }
+        var missing = save("Subject: Missing\r\n\r\nUnavailable");
+        new MessageProcessor(store(), new Pandoc("unused")).process(missing);
+        Files.delete(store().messageDir(missing.key()).resolve(MessageStore.MESSAGE_FILE));
+        try (var directory = org.apache.lucene.store.FSDirectory.open(temp.resolve("test/index"));
+             var writer = new org.apache.lucene.index.IndexWriter(directory, new org.apache.lucene.index.IndexWriterConfig())) {
+            writer.setLiveCommitData(java.util.Map.of("schema", "5").entrySet());
         }
         byte[] mime = Files.readAllBytes(store().messageDir(converted.key()).resolve(MessageStore.MESSAGE_FILE));
         assertThat(run()).isZero();
-        assertThat(output().lines().toList()).containsExactly("Mail reindex (offline)", "RESULT: OK (4 messages indexed)");
+        assertThat(output().lines().toList()).contains("Mail reindex (offline)", "RESULT: OK (5 messages indexed)")
+                .anyMatch(line -> line.contains("original unavailable"));
+        assertThat(Files.readString(metadata)).isEqualTo(savedMeta);
+        assertThat(Files.getLastModifiedTime(metadata)).isEqualTo(savedTime);
+        assertThat(original).hasContent("Local attachment");
         assertThat(bodyFile).hasContent("Preserved markdown body");
         assertThat(Files.readAllBytes(store().messageDir(converted.key()).resolve(MessageStore.MESSAGE_FILE))).isEqualTo(mime);
         assertThat(store().messageDir(incomplete)).doesNotExist();
@@ -152,10 +174,13 @@ class MailReindexCommandTest {
         assertThat(store().readMeta(failed.key())).contains(failed);
         try (var reader = MailIndexReader.open(temp.resolve("test")).orElseThrow()) {
             assertThat(reader.current()).isTrue();
-            assertThat(reader.count("f1")).isEqualTo(4);
+            assertThat(reader.count("f1")).isEqualTo(5);
             assertThat(reader.search("converted", SearchField.SUBJECT, null, 0, 20).hits())
                     .extracting(hit -> hit.card().key()).containsExactly(converted.key());
-            assertThat(reader.search("preserved", SearchField.BODY, null, 0, 20).total()).isEqualTo(1);
+            assertThat(reader.search("preserved", SearchField.BODY, null, 0, 20).total()).isZero();
+            assertThat(reader.passage(converted.key(), "1__notes.txt", 0, 1).text()).isEqualTo("Local attachment");
+            assertThat(reader.entry(missing.key()).catalog().count(null)).isZero();
+            assertThat(reader.passage(converted.key(), null, 0, 1).text()).isEqualTo("Original body");
             assertThat(reader.search("downloaded", SearchField.BODY, null, 0, 20).total()).isEqualTo(1);
             assertThat(reader.search("stale", SearchField.BODY, null, 0, 20).total()).isZero();
             assertThat(reader.search("excluded", SearchField.ANY, null, 0, 20).total()).isZero();
@@ -166,7 +191,7 @@ class MailReindexCommandTest {
         configuration();
         try (var index = MailIndex.openWriter(temp.resolve("test"))) {
             var meta = save(null);
-            index.put(meta, null, null, null);
+            index.put(meta, null, java.util.List.of());
             index.commit();
             assertThat(run()).isEqualTo(5);
             assertThat(index.keys()).containsExactly(meta.key());

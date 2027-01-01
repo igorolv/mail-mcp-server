@@ -87,15 +87,18 @@ public final class MailReprocessCommand {
                 var processor = new MessageProcessor(store, pandoc);
                 for (String key : store.keys()) {
                     var meta = store.readMeta(key);
-                    if (meta.isEmpty() || !Files.exists(store.messageDir(key).resolve(MessageStore.MESSAGE_FILE))) {
-                        // A changed rules hash may have recreated the catalog; retain download failures too.
-                        if (index.wordFormsChanged() && meta.isPresent() && meta.orElseThrow().state() == MessageState.FAILED) {
-                            index.put(meta.orElseThrow(), null, null, null);
+                    if (meta.isEmpty()) { continue; }
+                    if (!Files.isRegularFile(store.messageDir(key).resolve(MessageStore.MESSAGE_FILE))) {
+                        // Retain metadata-only download failures even when a schema or rules change recreated the index.
+                        if (meta.orElseThrow().state() == MessageState.FAILED) {
+                            index.put(meta.orElseThrow(), null, java.util.List.of());
+                        } else {
+                            out.println("Message original unavailable");
                         }
                         continue;
                     }
                     var processed = processor.process(meta.orElseThrow());
-                    index.put(processed.meta(), processed.message(), processed.body(), processed.attachmentText());
+                    index.put(processed.meta(), processed.message(), processed.chunks());
                     count++;
                     if (processed.meta().state() == MessageState.CONVERTED) { converted++; }
                     else { failures.merge(processed.meta().error(), 1, Integer::sum); }

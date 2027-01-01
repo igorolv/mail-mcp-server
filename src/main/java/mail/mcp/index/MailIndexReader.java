@@ -1,27 +1,29 @@
 package mail.mcp.index;
 
+import mail.mcp.model.DateRange;
 import mail.mcp.model.MessageCard;
 import mail.mcp.model.MessageCopy;
-import mail.mcp.model.DateRange;
 import mail.mcp.model.SearchHit;
 import mail.mcp.model.SearchResults;
 import mail.mcp.model.SenderSummary;
 import mail.mcp.model.ThreadResults;
-import mail.mcp.store.MessageStore;
-import org.apache.lucene.document.Document;
 import org.apache.lucene.analysis.Analyzer;
+import org.apache.lucene.document.Document;
 import org.apache.lucene.document.LongPoint;
+import org.apache.lucene.document.NumericDocValuesField;
+import org.apache.lucene.index.DirectoryReader;
+import org.apache.lucene.index.ReaderUtil;
+import org.apache.lucene.index.Term;
 import org.apache.lucene.queryparser.simple.SimpleQueryParser;
 import org.apache.lucene.search.BooleanClause;
 import org.apache.lucene.search.BooleanQuery;
-import org.apache.lucene.index.DirectoryReader;
-import org.apache.lucene.index.Term;
 import org.apache.lucene.search.IndexSearcher;
-import org.apache.lucene.search.Query;
-import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.MatchAllDocsQuery;
 import org.apache.lucene.search.MatchNoDocsQuery;
 import org.apache.lucene.search.PrefixQuery;
+import org.apache.lucene.search.Query;
+import org.apache.lucene.search.ScoreDoc;
+import org.apache.lucene.search.ScoreMode;
 import org.apache.lucene.search.Sort;
 import org.apache.lucene.search.SortField;
 import org.apache.lucene.search.TermQuery;
@@ -32,19 +34,20 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.List;
-import java.util.Set;
-import java.util.stream.Collectors;
 import java.util.Optional;
-import java.util.regex.Pattern;
+import java.util.Set;
 import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /** Read-only snapshot of the last committed catalog; never takes the writer lock. */
 public final class MailIndexReader implements AutoCloseable {
@@ -112,62 +115,130 @@ public final class MailIndexReader implements AutoCloseable {
         return search(query, field, folderKey, offset, limit, null);
     }
 
-    /** Body-only snippets; the optional transform runs on the complete text before rendering. */
     public SearchResults search(String query, SearchField field, String folderKey, int offset, int limit,
                                 UnaryOperator<String> outputText) {
-        return search(query, field, folderKey, offset, limit, outputText, null);
+        return search(query, field, folderKey, offset, limit, outputText, DateRange.parse(null, null), null);
     }
 
-    /** Selects body or saved attachment passages after paging; never writes local files. */
-    public SearchResults search(String query, SearchField field, String folderKey, int offset, int limit,
-                                UnaryOperator<String> outputText, MessageStore store) {
-        return search(query, field, folderKey, offset, limit, outputText, store, DateRange.parse(null, null));
+    private record Winner(ScoreDoc hit, int priority, int position, int ordinal) {
+        boolean preferredTo(Winner other) {
+            if (hit.score != other.hit.score) { return hit.score > other.hit.score; }
+            if (priority != other.priority) { return priority < other.priority; }
+            if (position != other.position) { return position < other.position; }
+            return ordinal < other.ordinal;
+        }
     }
 
-    public SearchResults search(String query, SearchField field, String folderKey, int offset, int limit,
-                                UnaryOperator<String> outputText, MessageStore store, DateRange range) {
-        return search(query, field, folderKey, offset, limit, outputText, store, range, null);
-    }
+    private record Matches(List<List<String>> groups, Map<String, Document> identities,
+                           Map<String, Winner> winners, Query parsed) { }
 
-    public SearchResults search(String query, SearchField field, String folderKey, int offset, int limit,
-                                UnaryOperator<String> outputText, MessageStore store, DateRange range, String from) {
-        if (offset < 0 || limit < 1) { throw new IllegalArgumentException("Invalid offset or limit"); }
+    private Matches matches(String query, SearchField field, String folderKey, DateRange range, String from)
+            throws IOException {
         boolean dateOnly = query == null || query.isBlank();
         Query parsed = dateOnly ? new MatchAllDocsQuery() : parseText(query, field);
-        if (parsed == null) { return new SearchResults(0, List.of()); }
-        Query highlightQuery = parsed;
-        Query filtered = filtered(parsed, folderKey, range, from);
-        try {
-            var sort = dateOnly ? dateSort() : new Sort(SortField.FIELD_SCORE, new SortField("keySort", SortField.Type.STRING));
-            var top = searcher.search(filtered, Math.max(1, reader.numDocs()), sort, !dateOnly);
-            List<String> ordered = new ArrayList<>();
-            Map<String, Document> identities = new HashMap<>();
-            Map<String, ScoreDoc> documents = new HashMap<>();
-            var fields = searcher.storedFields();
-            for (var hit : top.scoreDocs) {
-                var doc = fields.document(hit.doc, COPY_FIELDS);
-                String key = doc.get("key");
-                ordered.add(key);
-                identities.put(key, doc);
-                documents.put(key, hit);
+        boolean messagesOnly = dateOnly || (field != SearchField.ANY && field != SearchField.BODY
+                && field != SearchField.ATTACHMENT_TEXT);
+        Query filtered = filtered(parsed, folderKey, range, from, messagesOnly);
+        var sort = dateOnly ? dateSort() : new Sort(SortField.FIELD_SCORE, new SortField("keySort", SortField.Type.STRING));
+        var top = searcher.search(filtered, Math.max(1, searcher.count(filtered)), sort, !dateOnly);
+        var winners = new LinkedHashMap<String, Winner>();
+        var fields = searcher.storedFields();
+        var coordinates = Set.of("owner", "source", "position", "ordinal");
+        var weight = field == SearchField.ANY && !dateOnly
+                ? searcher.createWeight(searcher.rewrite(parsed), ScoreMode.COMPLETE_NO_SCORES, 1) : null;
+        for (var hit : top.scoreDocs) {
+            var doc = fields.document(hit.doc, coordinates);
+            String source = doc.get("source");
+            int priority = 2;
+            if (source != null) {
+                priority = 0;
+                if (weight != null) {
+                    var leaf = reader.leaves().get(ReaderUtil.subIndex(hit.doc, reader.leaves()));
+                    var match = weight.matches(leaf, hit.doc - leaf.docBase);
+                    // Subject and filename alone belong to the MESSAGE, never an arbitrary chunk.
+                    if (match.getMatches(source) == null && match.getMatches(source + "_en") == null) {
+                        if (match.getMatches("breadcrumb") == null && match.getMatches("breadcrumb_en") == null) { continue; }
+                        priority = 1;
+                    }
+                }
             }
-            var groups = groups(ordered, identities);
-            int total = groups.size();
+            var winner = new Winner(hit, priority, doc.getField("position") == null ? -1
+                    : doc.getField("position").numericValue().intValue(), source == null ? -1 : Integer.parseInt(doc.get("ordinal")));
+            winners.merge(doc.get("owner"), winner, (old, next) -> next.preferredTo(old) ? next : old);
+        }
+        var identities = new HashMap<String, Document>();
+        for (var entry : winners.entrySet()) {
+            int id = entry.getValue().ordinal() < 0 ? entry.getValue().hit().doc : messageId(entry.getKey());
+            identities.put(entry.getKey(), fields.document(id, COPY_FIELDS));
+        }
+        return new Matches(groups(List.copyOf(winners.keySet()), identities), identities, winners, dateOnly ? null : parsed);
+    }
+
+    private int messageId(String key) throws IOException {
+        var hits = searcher.search(new TermQuery(new Term("key", key)), 1).scoreDocs;
+        if (hits.length == 0) { throw new IllegalArgumentException("Unknown message key"); }
+        return hits[0].doc;
+    }
+
+    public SearchResults search(String query, SearchField field, String folderKey, int offset, int limit,
+                                UnaryOperator<String> outputText, DateRange range, String from) {
+        if (offset < 0 || limit < 1) { throw new IllegalArgumentException("Invalid offset or limit"); }
+        try {
+            var matches = matches(query, field, folderKey, range, from);
+            int total = matches.groups.size();
             if (offset >= total) { return new SearchResults(total, List.of()); }
             int end = (int) Math.min(total, (long) offset + limit);
-            var snippets = dateOnly ? null : new SearchSnippets(highlightQuery, outputText, analyzer);
+            var snippets = matches.parsed == null ? null : new SearchSnippets(matches.parsed, outputText, analyzer);
             List<SearchHit> hits = new ArrayList<>();
-            for (var group : groups.subList(offset, end)) {
-                var hit = documents.get(group.getFirst());
-                var doc = fields.document(hit.doc);
-                var copies = copies(group, identities);
-                if (dateOnly) { hits.add(new SearchHit(card(doc), 0, null, null, null, copies)); }
-                else {
-                    var snippet = snippets.select(doc.get("key"), doc.get("body"), field, store);
-                    hits.add(new SearchHit(card(doc), hit.score, snippet.text(), snippet.file(), snippet.name(), copies));
+            var fields = searcher.storedFields();
+            for (var group : matches.groups.subList(offset, end)) {
+                var key = group.getFirst();
+                var winner = matches.winners.get(key);
+                var doc = fields.document(messageId(key));
+                var copies = copies(group, matches.identities);
+                float score = snippets == null ? 0 : winner.hit.score;
+                if (winner.ordinal < 0) {
+                    hits.add(new SearchHit(card(doc), score, null, null, null, null, null, copies));
+                } else {
+                    var passage = fields.document(winner.hit.doc);
+                    String source = passage.get("source");
+                    String snippet = snippets.render(source, passage.get(source));
+                    String file = passage.get("file");
+                    String name = file == null ? null : MailIndex.catalog(doc).message().attachments().get(winner.position).name();
+                    hits.add(new SearchHit(card(doc), score, snippet, winner.ordinal, passage.get("breadcrumb"),
+                            file, name == null || name.isBlank() ? file : name, copies));
                 }
             }
             return new SearchResults(total, List.copyOf(hits));
+        } catch (IOException e) { throw new UncheckedIOException(e); }
+    }
+
+    public record Entry(String folder, String error, MessageCard card, MailIndex.Catalog catalog) { }
+
+    public Entry entry(String key) {
+        try {
+            var doc = searcher.storedFields().document(messageId(key));
+            return new Entry(doc.get("folder"), doc.get("error"), card(doc), MailIndex.catalog(doc));
+        } catch (IOException e) { throw new UncheckedIOException(e); }
+    }
+
+    public record Passage(String text, String breadcrumb, int chunk, int totalChunks, Integer nextChunk) { }
+
+    public Passage passage(String key, String file, Integer chunk, int count) {
+        int n = chunk == null ? 0 : chunk;
+        if (n < 0 || n >= Math.max(1, count)) { throw new IllegalArgumentException("Invalid chunk"); }
+        if (count == 0) { return new Passage(null, null, 0, 0, null); }
+        String source = file == null ? "body" : "attachmentText";
+        var lookup = new BooleanQuery.Builder();
+        var filter = BooleanClause.Occur.FILTER;
+        lookup.add(new TermQuery(new Term("owner", key)), filter);
+        lookup.add(new TermQuery(new Term("source", source)), filter);
+        lookup.add(new TermQuery(new Term("ordinal", Integer.toString(n))), filter);
+        if (file != null) { lookup.add(new TermQuery(new Term("file", file)), filter); }
+        try {
+            var hit = searcher.search(lookup.build(), 1).scoreDocs[0];
+            var doc = searcher.storedFields().document(hit.doc);
+            return new Passage(doc.get(source), doc.get("breadcrumb"), n, count, n + 1 < count ? n + 1 : null);
         } catch (IOException e) { throw new UncheckedIOException(e); }
     }
 
@@ -175,18 +246,10 @@ public final class MailIndexReader implements AutoCloseable {
     public SenderSummary senders(String query, SearchField field, String folderKey, DateRange range, String from,
                                  boolean byDomain, int offset, int limit) {
         if (offset < 0 || limit < 1) { throw new IllegalArgumentException("Invalid offset or limit"); }
-        Query parsed = query == null || query.isBlank() ? new MatchAllDocsQuery() : parseText(query, field);
-        if (parsed == null) { return new SenderSummary(0, 0, 0, null, null, 0, List.of()); }
         try {
-            List<String> ordered = new ArrayList<>();
-            Map<String, Document> identities = new HashMap<>();
-            var fields = searcher.storedFields();
-            for (var hit : searcher.search(filtered(parsed, folderKey, range, from), Math.max(1, reader.numDocs())).scoreDocs) {
-                var doc = fields.document(hit.doc, COPY_FIELDS);
-                ordered.add(doc.get("key"));
-                identities.put(doc.get("key"), doc);
-            }
-            var groups = groups(ordered, identities);
+            var matches = matches(query, field, folderKey, range, from);
+            var groups = matches.groups;
+            var identities = matches.identities;
             var all = new SenderCounts();
             int withoutSender = 0;
             int undated = 0;
@@ -271,17 +334,30 @@ public final class MailIndexReader implements AutoCloseable {
     }
 
     private static Query filtered(Query base, String folderKey, DateRange range) {
-        return filtered(base, folderKey, range, null);
+        return filtered(base, folderKey, range, null, true);
     }
 
-    private static Query filtered(Query base, String folderKey, DateRange range, String from) {
+    private static Query filtered(Query base, String folderKey, DateRange range, String from, boolean messagesOnly) {
         var builder = new BooleanQuery.Builder().add(base, BooleanClause.Occur.MUST);
+        if (messagesOnly) { builder.add(MailIndex.MESSAGES, BooleanClause.Occur.FILTER); }
         if (from != null) {
             // Address fields hold one lowercased complete address per term.
-            builder.add(new TermQuery(new Term("fromAddress", from.strip().toLowerCase(Locale.ROOT))), BooleanClause.Occur.FILTER);
+            String address = from.strip().toLowerCase(Locale.ROOT);
+            Query sender = new TermQuery(new Term("fromAddress", address));
+            if (!messagesOnly) {
+                sender = new BooleanQuery.Builder().add(sender, BooleanClause.Occur.SHOULD)
+                        .add(new TermQuery(new Term("chunkSender", address)), BooleanClause.Occur.SHOULD).build();
+            }
+            builder.add(sender, BooleanClause.Occur.FILTER);
         }
         if (folderKey != null) {
-            builder.add(new PrefixQuery(new Term("ref", folderKey + "/")), BooleanClause.Occur.FILTER);
+            Query folder = new PrefixQuery(new Term("ref", folderKey + "/"));
+            if (!messagesOnly) {
+                folder = new BooleanQuery.Builder().add(folder, BooleanClause.Occur.SHOULD)
+                        .add(NumericDocValuesField.newSlowExactQuery("chunkFolder", MailIndex.folderNumber(folderKey)),
+                                BooleanClause.Occur.SHOULD).build();
+            }
+            builder.add(folder, BooleanClause.Occur.FILTER);
         }
         if (range.present()) {
             long lower = range.since() == null ? Long.MIN_VALUE : range.since().toEpochMilli();
@@ -332,7 +408,9 @@ public final class MailIndexReader implements AutoCloseable {
             for (var leaf : reader.leaves()) {
                 var live = leaf.reader().getLiveDocs();
                 var fields = leaf.reader().storedFields();
-                for (int i = 0; i < leaf.reader().maxDoc(); i++) {
+                var messages = leaf.reader().postings(MailIndex.MESSAGES.getTerm());
+                if (messages == null) { continue; }
+                for (int i = messages.nextDoc(); i != Integer.MAX_VALUE; i = messages.nextDoc()) {
                     if (live != null && !live.get(i)) { continue; }
                     var doc = fields.document(i, THREAD_FIELDS);
                     String localKey = doc.get("key");

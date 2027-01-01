@@ -37,11 +37,11 @@ class ThreadToolsTest {
                                 Instant.now(), MessageState.CONVERTED, null, null, i == 0, i == 0),
                         new MailMessage("Subject", List.of(new mail.mcp.model.Address(null, "user@example.com")), null, null,
                                 i == 0 ? date.minusSeconds(1) : date, i == 0 ? "<root>" : "<copy>",
-                                i == 0 ? null : "<root>", null, null), null, null);
+                                i == 0 ? null : "<root>", null, null), java.util.List.of());
             }
             other.put(new MessageMeta(keys.get(3), "f9", "INBOX", "remote", 0, null, Instant.now(), MessageState.CONVERTED, null),
                     new MailMessage("Subject", List.of(new mail.mcp.model.Address(null, "user@example.com")), null, null,
-                            date, "<copy>", "<root>", null, null), null, null);
+                            date, "<copy>", "<root>", null, null), java.util.List.of());
             writer.commit();
             other.commit();
             var first = tools.getThread("local", keys.get(3), 0, 1);
@@ -75,7 +75,7 @@ class ThreadToolsTest {
     private void put(MailIndex writer, String key, String folder) {
         writer.put(new MessageMeta(key, folder, "INBOX", key, 0, null, Instant.now(), MessageState.CONVERTED, null),
                 new MailMessage("Subject", null, null, null, null, "<shared@example.com>", null, null, null),
-                "Unread body", "Unread attachment text");
+                mail.mcp.convert.MarkdownChunker.split(null, "Unread body"));
     }
 
     @Test void threadCardsCarryLabels() {
@@ -85,7 +85,7 @@ class ThreadToolsTest {
             writer.put(new MessageMeta(key, "f1", "INBOX", key, 0, null, Instant.now(), MessageState.CONVERTED,
                             null, null, null, null, "900", List.of("Inbox", "Starred")),
                     new MailMessage("Subject", null, null, null, null, "<shared@example.com>", null, null, null),
-                    "Body", null);
+                    mail.mcp.convert.MarkdownChunker.split(null, "Body"));
             writer.commit();
         }
         var card = tools.getThread("local", key, null, null).messages().getFirst();
@@ -181,7 +181,7 @@ class ThreadToolsTest {
                 keys.add(key);
                 writer.put(new MessageMeta(key, "f1", "INBOX", key, 0, null, Instant.now(),
                                 MessageState.CONVERTED, null, null, value, value),
-                        new MailMessage("Flags", null, null, null, null, "<shared@example.com>", null, null, null), null, null);
+                        new MailMessage("Flags", null, null, null, null, "<shared@example.com>", null, null, null), java.util.List.of());
             }
             writer.commit();
             for (int i = 0; i < values.length; i++) {

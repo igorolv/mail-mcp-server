@@ -29,7 +29,13 @@ public record SearchHitInfo(
                 requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         @JsonInclude(JsonInclude.Include.NON_NULL)
         String snippet,
-        @Schema(description = "Absolute message directory, readable directly: message.eml (original), body.md, attachments/.", requiredMode = Schema.RequiredMode.REQUIRED)
+        @Schema(description = "Pass as chunk to getMessage or getAttachment.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Integer snippetChunk,
+        @Schema(description = "Heading path of the matching passage.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        String breadcrumb,
+        @Schema(description = "Absolute message directory, readable directly: message.eml and original attachments/.", requiredMode = Schema.RequiredMode.REQUIRED)
         String localPath,
         @Schema(description = "Attachment the snippet comes from; pass as file to getAttachment. " +
                 "Absent when the snippet is from the body.",

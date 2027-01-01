@@ -16,8 +16,8 @@ public record AttachmentRef(
         boolean inline,
         @Schema(description = "Absolute path of the original file; absent when it is not saved.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         String path,
-        @Schema(description = "Absolute path of the extracted Markdown text; absent when there is no text.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
-        String textPath,
+        @Schema(description = "Number of indexed text chunks, zero if unavailable.", requiredMode = Schema.RequiredMode.REQUIRED)
+        int totalChunks,
         @Schema(description = "file of the attachment this one was unpacked from; absent for the message's own attachments.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         String parent
 ) { }

@@ -61,7 +61,8 @@ messages), Mail.ru (about 34,000 messages) and Gmail with an app password.
 1. **Download all mail.** The `sync` tool copies the included folders of each mailbox as original `.eml` files, then only changes on later runs.
 2. **Convert it locally to Markdown.** Bodies and attachments — PDF, Office documents, archives,
    attached messages — are converted with pandoc (required), PDFBox and Apache POI.
-3. **Index it.** A Lucene index per mailbox with Russian and English word forms.
+3. **Index it.** Lucene stores and searches body and attachment chunks with Russian and English
+   word forms. Conversion happens in memory. The archive keeps original MIME, metadata and attachments.
 4. **Use it from MCP.** Tools search and read the local copy only; they never contact a mail
    server.
 
@@ -192,13 +193,15 @@ Every tool except `listConnections` takes a required `connection` argument.
 | `syncStatus` | Progress and result of the current or last run |
 | `listFolders` | Local folders with message counts |
 | `listMessages` | Message cards of one folder, newest first, in pages |
-| `getMessage` | Headers, the body in chunks, attachments with file paths |
-| `getAttachment` | The text of one attachment in chunks, and the file path |
+| `getMessage` | Headers, one body chunk, attachments with chunk counts and original paths |
+| `getAttachment` | One attachment chunk and the original file path when available |
 | `search` | Full-text search with Russian and English word forms, fields, folder and date filters |
 | `summarizeSenders` | Message counts by sender address or domain, with dates and folders |
 | `getThread` | The conversation of a message across folders, oldest first |
 
-Query syntax and results: [docs/search.md](docs/search.md). Arguments and limits:
+Pass a hit's `snippetChunk` as `chunk` to open the matching passage. Follow `nextChunk` to
+continue. [Search and reading examples](docs/search.md#results-and-snippets) cover both sources.
+For query syntax see [docs/search.md](docs/search.md). Arguments and limits:
 [docs/tools-agent.md](docs/tools-agent.md).
 
 ## Commands

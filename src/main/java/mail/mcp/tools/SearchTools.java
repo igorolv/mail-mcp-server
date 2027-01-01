@@ -93,7 +93,7 @@ public class SearchTools {
             "or the other language in separate calls. An empty result does not prove the mail is absent: " +
             "only synced, indexed content is searched.\n\n" +
             "Read a hit with getMessage using the same connection and the hit's key. Snippets mark " +
-            "matches as **word**, but may show only part of a match or body context. If a hit has " +
+            "matches as **word**. Pass chunk=snippetChunk when present. If a hit has " +
             "snippetAttachmentFile, read that attachment with getAttachment using the same connection, " +
             "the hit's key and file=snippetAttachmentFile. Recognized copies are returned once; copies " +
             "lists other matching keys and folders. total and paging count these groups.",
@@ -102,7 +102,7 @@ public class SearchTools {
     public SearchResult search(
             @McpToolParam(description = "Connection name from listConnections") String connection,
             @McpToolParam(description = "Search terms, a quoted phrase or a full email address; at most 1000 " +
-                    "characters. Words combine with AND (common stop words may be ignored); double quotes " +
+                    "characters. Words combine with AND within one metadata record or one chunk with context (common stop words may be ignored); double quotes " +
                     "make a phrase. No OR/NOT, wildcards, fuzzy matching or field-prefix syntax such as from:. " +
                     "Search alternatives in separate calls. Omit only when since, until or from is given", required = false) String query,
             @McpToolParam(description = "Choose one: any (default; all fields below), subject, body, from, " +
@@ -158,11 +158,11 @@ public class SearchTools {
                             "'mail-reindex <connection>' in a terminal or start a sync to rebuild it");
                 }
                 var results = reader == null ? new SearchResults(0, List.of())
-                        : reader.search(query, group, folder, position, size, redactor.enabled() ? redactor::text : null, store, range, from);
+                        : reader.search(query, group, folder, position, size, redactor.enabled() ? redactor::text : null, range, from);
                 var hits = results.hits().stream().map(hit -> {
                     var c = hit.card();
                     return new SearchHitInfo(c.key(), c.folderKey(), c.date(), redactor.text(c.from()), redactor.text(c.subject()),
-                            c.hasAttachments(), c.state(), hit.score(), hit.snippet(),
+                            c.hasAttachments(), c.state(), hit.score(), hit.snippet(), hit.snippetChunk(), redactor.text(hit.breadcrumb()),
                             store.messageDir(c.key()).toAbsolutePath().toString(), hit.snippetAttachmentFile(),
                             redactor.text(hit.snippetAttachmentName()), c.read(), c.flagged(),
                             c.labels() == null ? null : redactor.texts(c.labels()),

@@ -76,54 +76,45 @@ class OutputRedactionTest {
                 --synthetic--
                 """.formatted(SECRET, SECRET, SECRET, BODY, SECRET, SECRET).replace("\n", "\r\n"));
         var message = MimeReader.read(directory.resolve(MessageStore.MESSAGE_FILE), directory.resolve("attachments")).message();
-        Files.writeString(directory.resolve(MessageStore.BODY_FILE), BODY);
-        Files.writeString(directory.resolve("attachments").resolve(message.attachments().getFirst().file() + ".md"), BODY);
         var meta = new MessageMeta(key, "f1", "password: " + SECRET, "remote", 0, null, Instant.now(),
                 MessageState.CONVERTED, "password: " + SECRET);
         store.writeMeta(meta);
         try (var index = MailIndex.openWriter(dir)) {
-            index.put(meta, message, BODY, "password: " + SECRET);
+            index.put(meta, message, List.of(
+                    new mail.mcp.model.MailChunk(null, 0, null, BODY),
+                    new mail.mcp.model.MailChunk(message.attachments().getFirst().file(), 0, null, BODY)));
             index.commit();
         }
         store.writeSyncStatus(new SyncStatus("failed", 0, Instant.now(), Instant.now(),
                 List.of(new FolderProgress("password: " + SECRET, 1, 0, 0, false, true)), "token: " + SECRET, true, "downloading"));
     }
 
-    @Test void chunksUseFilteredOffsetsAndLeaveFilesUntouched() throws Exception {
-        Map<Path, byte[]> before = snapshot();
-        var original = raw.getMessage("local", key, null, null);
-        var originalAttachment = original.attachments().getFirst();
-        var message = filtered.getMessage("local", key, null, null);
-        assertThat(message.localPath()).isEqualTo(original.localPath());
-        var attachment = message.attachments().getFirst();
-        assertThat(attachment.file()).isEqualTo(originalAttachment.file());
-        assertThat(attachment.path()).isEqualTo(originalAttachment.path());
-        assertThat(attachment.textPath()).isEqualTo(originalAttachment.textPath());
-        assertThat(attachment.name()).doesNotContain(SECRET);
-        String expected = redactor.text(BODY);
-        StringBuilder joinedBody = new StringBuilder();
-        StringBuilder joinedText = new StringBuilder();
-        Integer offset = 0;
-        do {
-            var chunk = filtered.getMessage("local", key, offset, 3);
-            var text = filtered.getAttachment("local", key, attachment.file(), offset, 3);
-            assertThat(chunk.bodyLength()).isEqualTo(expected.length());
-            assertThat(text.textLength()).isEqualTo(expected.length());
-            assertThat(text.path()).isEqualTo(originalAttachment.path());
-            assertThat(chunk.body()).hasSizeLessThanOrEqualTo(3);
-            assertThat(text.text()).isEqualTo(chunk.body());
-            assertThat(text.nextOffset()).isEqualTo(chunk.nextOffset());
-            assertThat(chunk.offset()).isEqualTo(offset);
-            joinedBody.append(chunk.body());
-            joinedText.append(text.text());
-            offset = chunk.nextOffset();
-        } while (offset != null);
-        assertThat(joinedBody.toString()).isEqualTo(expected).doesNotContain(SECRET, "U3ludGhldGljT25seQ");
-        assertThat(joinedText.toString()).isEqualTo(expected);
-        assertThat(filtered.getMessage("local", key, Integer.MAX_VALUE, 3).body()).isEmpty();
-        assertThat(filtered.getAttachment("local", key, attachment.file(), Integer.MAX_VALUE, 3).text()).isEmpty();
-        assertThat(raw.getMessage("local", key, null, null).body()).isEqualTo(BODY);
-        assertThat(raw.getAttachment("local", key, attachment.file(), null, null).text()).isEqualTo(BODY);
+    @Test void redactsOneChunkAtATime() throws Exception {
+        var message = MimeReader.read(store.messageDir(key).resolve(MessageStore.MESSAGE_FILE), null).message();
+        String file = message.attachments().getFirst().file();
+        String heading = "Password: " + SECRET;
+        try (var index = MailIndex.openWriter(dir)) {
+            index.put(store.readMeta(key).orElseThrow(), message, List.of(
+                    new mail.mcp.model.MailChunk(null, 0, null, BODY + "Password: "),
+                    new mail.mcp.model.MailChunk(null, 1, null, SECRET),
+                    new mail.mcp.model.MailChunk(file, 0, heading, BODY)));
+        }
+        var before = snapshot();
+        var original = raw.getMessage("local", key, 0);
+        var first = filtered.getMessage("local", key, 0);
+        assertThat(first.body()).isEqualTo(redactor.text(original.body())).doesNotContain(SECRET, "U3ludGhldGljT25seQ");
+        assertThat(first.localPath()).isEqualTo(original.localPath());
+        assertThat(first.nextChunk()).isOne();
+        assertThat(filtered.getMessage("local", key, 1).body()).isEqualTo(SECRET);
+        var hit = new SearchTools(registry, mapper, redactor).search("local", SECRET, "attachmentText", null, null, null)
+                .hits().getFirst();
+        assertThat(hit.snippetAttachmentFile()).isEqualTo(file);
+        assertThat(hit.snippet()).doesNotContain(SECRET);
+        assertThat(hit.breadcrumb()).isEqualTo(redactor.text(heading)).doesNotContain(SECRET);
+        var part = filtered.getAttachment("local", key, file, hit.snippetChunk());
+        assertThat(part.breadcrumb()).isEqualTo(hit.breadcrumb());
+        assertThat(part.path()).isEqualTo(original.attachments().getFirst().path());
+        assertThat(part.text()).isEqualTo(redactor.text(BODY));
         assertUnchanged(before);
     }
 
@@ -149,7 +140,7 @@ class OutputRedactionTest {
     }
 
     @Test void metadataAndDiscoveryAreFiltered() {
-        var message = filtered.getMessage("local", key, null, null);
+        var message = filtered.getMessage("local", key, null);
         assertThat(message.subject()).contains("[redacted:password]").doesNotContain(SECRET);
         assertThat(message.folder()).doesNotContain(SECRET);
         assertThat(message.error()).doesNotContain(SECRET);
@@ -176,12 +167,12 @@ class OutputRedactionTest {
         String file = message.attachments().getFirst().file();
         String farSecret = "FictionOnlyFarAttachmentSecret";
         String text = "Reporting results.\nPassword: \"" + SECRET + "\"\nSafe nearby sentence.\n"
-                + "Password: \"" + "Filler sentence. ".repeat(1200) + farSecret + "\"\nFinal safe context.";
-        Files.writeString(directory.resolve("attachments").resolve(file + ".md"), text);
+                + "Password: \"" + "Filler sentence. ".repeat(750) + farSecret + "\"\nFinal safe context.";
         String body = "Unrelated **note** in the body.";
-        Files.writeString(directory.resolve(MessageStore.BODY_FILE), body);
         try (var index = MailIndex.openWriter(dir)) {
-            index.put(store.readMeta(key).orElseThrow(), message, body, text);
+            index.put(store.readMeta(key).orElseThrow(), message, List.of(
+                    new mail.mcp.model.MailChunk(null, 0, null, body),
+                    new mail.mcp.model.MailChunk(message.attachments().getFirst().file(), 0, null, text)));
             index.commit();
         }
         var before = snapshot();
@@ -249,7 +240,7 @@ class OutputRedactionTest {
                 var message = new mail.mcp.model.MailMessage("Password: " + SECRET,
                         List.of(new mail.mcp.model.Address("Password: " + SECRET, "sender@example.com")), null, null,
                         Instant.parse("2026-10-26T00:00:00Z"), "<" + token + ">", null, null, null);
-                index.put(meta, message, BODY, BODY);
+                index.put(meta, message, List.of());
             }
             index.commit();
         }
@@ -286,12 +277,12 @@ class OutputRedactionTest {
         try (var writer = MailIndex.openWriter(dir)) {
             for (String member : List.of(representative, token)) {
                 writer.put(new MessageMeta(member, token, "INBOX", member, 0, null, Instant.now(), MessageState.CONVERTED, null),
-                        message, "Needle", null);
+                        message, List.of());
             }
             writer.commit();
         }
         var before = snapshot();
-        var search = new SearchTools(registry, mapper, redactor).search("local", "Needle", "body", null, null, null);
+        var search = new SearchTools(registry, mapper, redactor).search("local", "sender@example.com", "from", null, null, null);
         var thread = new ThreadTools(registry, mapper, redactor).getThread("local", representative, null, null);
         var expected = new mail.mcp.api.MessageCopyInfo(token, token);
         assertThat(search.hits().getFirst().copies()).containsExactly(expected);

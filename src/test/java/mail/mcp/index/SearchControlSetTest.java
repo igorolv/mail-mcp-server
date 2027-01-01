@@ -50,7 +50,7 @@ class SearchControlSetTest {
                 store.writeMeta(meta);
                 var processed = processor.process(meta);
                 assertThat(processed.meta().state()).as(file).isEqualTo(MessageState.CONVERTED);
-                index.put(processed.meta(), processed.message(), processed.body(), processed.attachmentText());
+                index.put(processed.meta(), processed.message(), processed.chunks());
             }
             index.commit();
         }
@@ -116,7 +116,7 @@ class SearchControlSetTest {
                 store.writeMeta(meta);
                 var processed = processor.process(meta);
                 assertThat(processed.meta().state()).as(file).isEqualTo(MessageState.CONVERTED);
-                index.put(processed.meta(), processed.message(), processed.body(), processed.attachmentText());
+                index.put(processed.meta(), processed.message(), processed.chunks());
             }
             index.commit();
         }

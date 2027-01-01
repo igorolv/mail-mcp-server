@@ -20,7 +20,7 @@ public record MessageSummary(
         boolean hasAttachments,
         @Schema(description = "converted (complete), downloaded (saved, text not processed yet) or failed (see getMessage error).", requiredMode = Schema.RequiredMode.REQUIRED)
         String state,
-        @Schema(description = "Absolute message directory, readable directly: message.eml (original), body.md, attachments/.", requiredMode = Schema.RequiredMode.REQUIRED)
+        @Schema(description = "Absolute message directory, readable directly: message.eml and original attachments/.", requiredMode = Schema.RequiredMode.REQUIRED)
         String localPath,
         @Schema(description = "Read in the mailbox as of the last sync; absent when unknown.",
                 nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)

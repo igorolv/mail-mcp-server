@@ -23,41 +23,29 @@ search subjects/senders, snippets and the query echo. Numeric values, dates and 
 `read`/`flagged` booleans are unchanged; booleans never pass through SecretRedactor.
 
 Connection names, local keys, stored attachment filenames (`file`), MIME content types,
-`localPath`, `path` and `textPath` remain unchanged and usable. In particular, paths and stored
+`localPath` and `path` remain unchanged and usable. In particular, paths and stored
 filenames can contain text that a detector would otherwise replace. The user explicitly allows
 direct access to the unfiltered originals. Do not add opaque file handles or suppress paths.
 Thrown tool errors retain existing handling; this is not a general log/exception sanitizer.
 
 ## Text views and search
 
-`getMessage` and `getAttachment` filter the full saved text in memory, then calculate its length
-and slice it. `offset`, `nextOffset`, `bodyLength` and `textLength` describe that returned view,
-in UTF-16 code units. Clients should use `nextOffset` and restart paging if the server setting
-changes. A tiny chunk may split a marker, but cannot reveal the original matched value.
+The read tools and search filter the complete selected Lucene chunk independently. They never
+read neighboring chunks. A secret split at a boundary can escape detection. Chunk numbers,
+source counts, exact filenames and paths remain unchanged. Filter display names, headers and
+breadcrumbs separately.
 
-Search still queries the raw index and keeps its ranking, score, total and pagination.
-`MailIndexReader.search` accepts an optional `UnaryOperator<String>` used only to render
-output. Raw highlight detection selects the source independently of filtering: `any` prefers a
-body match, otherwise the first matching attachment in MIME order; `attachmentText` selects
-attachments first. Other groups keep body snippets/context. Eligible page hits only read local
-MIME and saved sidecars, without writes or conversion; missing/broken files retain body fallback.
-With filtering, it transforms the **complete selected body or attachment text** and uses
-`UnifiedHighlighter.highlightWithoutSearcher` to reanalyze the changed text. Both detection and
-rendering see the full supplied text, including occurrences after character 10,000. Do not filter
-already shortened/highlighted snippets: their labels may be outside the passage, and `**`
-can split a token. The highlighting query excludes the folder and date filters, which are irrelevant to
-the in-memory text. Body and attachment fields mask only their own English companion field.
-Searching for a secret can still find the message while its snippet shows safe leading context,
-retaining the selected attachment identity. Blank transformed text returns no snippet or identity.
-`snippetAttachmentFile` remains the exact lookup filename; `snippetAttachmentName` is filtered
-separately (original display name, or filename when null/blank). Both are omitted for body or
-absent snippets. The already highlighted snippet is never filtered again by `SearchTools`.
+Search uses raw indexed terms for matching, scoring, grouping and paging. For each returned
+passage, `SearchSnippets` applies the optional transform before `UnifiedHighlighter` shortens
+and highlights the text. If filtering removes the match, safe leading context can still appear.
+The highlighter uses the text query without folder, sender or date filters. The query echo
+is filtered separately. Metadata-only results have no passage coordinates.
 Date-only searches return no snippet; normalized date bounds are unchanged by filtering.
 Search and thread copy grouping compares raw stored Message-ID, date, sender and subject before
 paging. Filtering does not change representatives, copy membership, totals or order.
 The optional `copies` array contains lookup keys and folder keys; both stay unfiltered,
 even when they match a detector. Empty copies are omitted from responses.
-No index/schema or disk-format changes, migration, reindexing or reprocessing are required.
+Changing the redaction setting requires no reindexing or reprocessing.
 
 `summarizeSenders` groups and counts raw stored senders; only the returned sender and query echo are
 filtered.

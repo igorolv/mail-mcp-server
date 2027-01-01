@@ -16,16 +16,16 @@ public record GetAttachmentResult(
         long size,
         @Schema(description = "Absolute path of the original file; absent when it is not saved.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         String path,
-        @Schema(description = "Absolute path of the extracted Markdown text; absent when there is no text.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
-        String textPath,
         @Schema(description = "Chunk of the saved extracted text as Markdown; [redacted:<kind>] marks a hidden " +
                 "secret. Absent when extracted text is unavailable; the original attachment may still " +
                 "have content and be available at path.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         String text,
-        @Schema(description = "Character position of this chunk.", requiredMode = Schema.RequiredMode.REQUIRED)
-        int offset,
-        @Schema(description = "Pass as offset to get the next chunk; absent at the end.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
-        Integer nextOffset,
-        @Schema(description = "Length of the whole text in characters; 0 without text.", requiredMode = Schema.RequiredMode.REQUIRED)
-        int textLength
+        @Schema(description = "Zero-based source chunk.", requiredMode = Schema.RequiredMode.REQUIRED)
+        int chunk,
+        @Schema(description = "Number of indexed text chunks, zero if unavailable.", requiredMode = Schema.RequiredMode.REQUIRED)
+        int totalChunks,
+        @Schema(description = "Pass as chunk to continue, absent at the end.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+        Integer nextChunk,
+        @Schema(description = "Markdown heading path.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+        String breadcrumb
 ) { }

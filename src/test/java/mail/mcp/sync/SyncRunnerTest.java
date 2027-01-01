@@ -82,7 +82,6 @@ class SyncRunnerTest {
                 + "Saved attachment\r\n--parts--\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
         run();
         String key = refs(reverse ? "f2" : "f1").get("1");
-        Files.writeString(store().messageDir(key).resolve(MessageStore.BODY_FILE), "Saved custom Markdown");
         source.resetCounts();
         return key;
     }
@@ -120,12 +119,66 @@ class SyncRunnerTest {
         assertThat(meta.error()).isEqualTo(old.error());
         assertThat(content(key)).isEqualTo(bytes);
         assertThat(source.downloadCalls).isZero();
-        try (var directory = org.apache.lucene.store.FSDirectory.open(connectionDir.resolve("index"));
-             var reader = org.apache.lucene.index.DirectoryReader.open(directory)) {
-            var document = reader.storedFields().document(0);
-            assertThat(document.get("body")).isEqualTo("Saved custom Markdown");
-            assertThat(document.get("subject")).isEqualTo("Saved subject");
-            assertThat(document.get("folder")).isEqualTo("B");
+        try (var reader = mail.mcp.index.MailIndexReader.open(connectionDir).orElseThrow()) {
+            assertThat(reader.passage(key, null, 0, 1).text()).isEqualTo("Saved body");
+            assertThat(reader.entry(key).card().subject()).isEqualTo("Saved subject");
+            assertThat(reader.entry(key).folder()).isEqualTo("B");
+        }
+    }
+
+    @Test void movesChunksWithoutReconversion() throws Exception {
+        String key = seedMove(false);
+        var directory = store().messageDir(key);
+        Files.writeString(directory.resolve("message.eml"), "Subject: Changed\r\n\r\nOther");
+        Files.delete(directory.resolve("attachments/1__one.txt"));
+        moveRemote();
+        try (var index = MailIndex.openWriter(connectionDir)) {
+            assertThatThrownBy(() -> new SyncRunner(store(), index, source, processor(), point -> {
+                if (point.equals("metadataReassigned")) { throw new IllegalStateException("interrupted"); }
+            }).run(p -> { })).hasMessage("interrupted");
+        }
+        // Simulate a committed DocValues write followed by interruption before MESSAGE replacement.
+        try (var fs = org.apache.lucene.store.FSDirectory.open(connectionDir.resolve("index"));
+             var writer = new org.apache.lucene.index.IndexWriter(fs, new org.apache.lucene.index.IndexWriterConfig())) {
+            writer.updateNumericDocValue(new org.apache.lucene.index.Term("owner", key), "chunkFolder", 2);
+        }
+        run();
+        source.flags("b", "2", true, true);
+        run();
+        assertThat(source.downloadCalls).isZero();
+        try (var reader = mail.mcp.index.MailIndexReader.open(connectionDir).orElseThrow()) {
+            assertThat(reader.entry(key).card().read()).isTrue();
+            assertThat(reader.entry(key).card().folderKey()).isEqualTo("f2");
+            for (var field : List.of(mail.mcp.index.SearchField.BODY, mail.mcp.index.SearchField.ATTACHMENT_TEXT)) {
+                assertThat(reader.search("saved", field, "f1", 0, 10).total()).isZero();
+                assertThat(reader.search("saved", field, "f2", 0, 10).hits().getFirst().card().key()).isEqualTo(key);
+            }
+        }
+    }
+
+    @Test void indexesEachMessageBeforeContinuing() throws Exception {
+        source.putFolder("a", "A", "7", "1", "2");
+        source.failOnDownload(2);
+        try (var index = MailIndex.openWriter(connectionDir)) {
+            assertThatThrownBy(() -> new SyncRunner(store(), index, source, processor()).run(p -> { }))
+                    .isInstanceOf(ImapException.class);
+            assertThat(index.keys()).hasSize(1);
+            assertThat(source.foldersCalls).isOne();
+            assertThat(store().folders().getFirst().cursor()).isNull();
+        }
+        source.failOnDownload(0);
+        source.resetCounts();
+        run();
+        assertThat(source.downloadCalls).isOne();
+        assertThat(store().folders().getFirst().cursor()).isEqualTo("7");
+        String key = refs("f1").get("1");
+        Files.writeString(store().messageDir(key).resolve("meta.json"), "must not be read");
+        source.resetCounts();
+        run();
+        assertThat(source.downloadCalls).isZero();
+        assertThat(source.metadataCalls).isZero();
+        try (var reader = mail.mcp.index.MailIndexReader.open(connectionDir).orElseThrow()) {
+            assertThat(reader.passage(key, null, 0, 1).text()).contains("Message 1");
         }
     }
 
@@ -136,8 +189,7 @@ class SyncRunnerTest {
             String key = seedMove(reverse);
             var old = store().readMeta(key).orElseThrow();
             var bytes = content(key);
-            assertThat(bytes.keySet()).contains("message.eml", "body.md",
-                    Path.of("attachments", "1__one.txt").toString(), Path.of("attachments", "1__one.txt.md").toString());
+            assertThat(bytes.keySet()).containsExactlyInAnyOrder("message.eml", Path.of("attachments", "1__one.txt").toString());
             moveRemote();
             assertThat(run()).allSatisfy(p -> {
                 assertThat(p.downloaded()).isZero();
@@ -419,7 +471,7 @@ class SyncRunnerTest {
                         null, kind.equals("unseeded") ? null : old.fingerprint());
                 store().writeMeta(meta);
                 if (kind.equals("missingMime")) { Files.delete(store().messageDir(key).resolve(MessageStore.MESSAGE_FILE)); }
-                try (var index = MailIndex.openWriter(connectionDir)) { index.put(meta, null, null, null); }
+                try (var index = MailIndex.openWriter(connectionDir)) { index.put(meta, null, java.util.List.of()); }
             }
             moveRemote();
             source.resetCounts();
@@ -839,7 +891,9 @@ class SyncRunnerTest {
         run();
         assertThat(source.downloadCalls).isZero();
         assertThat(store.readMeta(key).orElseThrow().state()).isEqualTo(MessageState.CONVERTED);
-        assertThat(Files.readString(dir.resolve(MessageStore.BODY_FILE))).isEqualTo("Message 1\r\n");
+        try (var reader = mail.mcp.index.MailIndexReader.open(connectionDir).orElseThrow()) {
+            assertThat(reader.passage(key, null, 0, 1).text()).isEqualTo("Message 1\r\n");
+        }
         assertThat(refs("f1")).containsEntry("1", key);
     }
 
@@ -847,7 +901,7 @@ class SyncRunnerTest {
         source.putFolder("inbox", "INBOX", "7", "1");
         run();
         String key = refs("f1").get("1");
-        Path body = store().messageDir(key).resolve(MessageStore.BODY_FILE);
+        Path body = store().messageDir(key).resolve("body.md");
         Files.writeString(body, "Saved Markdown rather than reparsed text");
         Path indexDir = connectionDir.resolve("index").toAbsolutePath().normalize();
         assertThat(indexDir.getParent()).isEqualTo(connectionDir.toAbsolutePath().normalize());
@@ -861,7 +915,7 @@ class SyncRunnerTest {
              var reader = org.apache.lucene.index.DirectoryReader.open(directory)) {
             var document = reader.storedFields().document(0);
             assertThat(document.get("subject")).isEqualTo("Synthetic message");
-            assertThat(document.get("body")).isEqualTo(Files.readString(body));
+            assertThat(reader.storedFields().document(1).get("body")).isEqualTo("Message 1\r\n");
             assertThat(document.get("state")).isEqualTo("converted");
         }
     }

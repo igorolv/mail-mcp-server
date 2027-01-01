@@ -8,7 +8,7 @@ import java.util.stream.Stream;
 public enum SearchField {
     ANY("any", "subject", "subject_en", "body", "body_en", "fromAddress", "fromName",
             "toAddress", "toName", "ccAddress", "ccName", "attachmentName", "attachmentFile",
-            "attachmentText", "attachmentText_en", "label"),
+            "attachmentText", "attachmentText_en", "breadcrumb", "breadcrumb_en", "label"),
     SUBJECT("subject", "subject", "subject_en"),
     BODY("body", "body", "body_en"),
     FROM("from", "fromAddress", "fromName"),

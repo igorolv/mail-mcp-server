@@ -24,11 +24,38 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MailIndexTest {
     @TempDir Path connectionDir;
 
+    @Test void replacesAllChunksByOwner() throws Exception {
+        var meta = meta("a", "f1", "101");
+        var attachment = new mail.mcp.model.AttachmentInfo("1__a", "a", "text/plain", 10, null, false, null, null);
+        var message = new mail.mcp.model.MailMessage("Report", null, null, null, null, null, null, null,
+                java.util.List.of(attachment));
+        var chunks = new java.util.ArrayList<mail.mcp.model.MailChunk>();
+        chunks.add(new mail.mcp.model.MailChunk(null, 0, null, "Body"));
+        for (int i = 0; i < 15; i++) { chunks.add(new mail.mcp.model.MailChunk("1__a", i, null, "Data " + i)); }
+        try (var index = MailIndex.openWriter(connectionDir);
+             var directory = FSDirectory.open(connectionDir.resolve("index"))) {
+            index.put(meta, message, chunks);
+            index.commit();
+            assertThat(index.keys()).containsExactly("a");
+            try (var raw = DirectoryReader.open(directory); var reader = MailIndexReader.open(connectionDir).orElseThrow()) {
+                assertThat(raw.numDocs()).isEqualTo(17);
+                assertThat(reader.count("f1")).isOne();
+                assertThat(reader.entry("a").catalog().count("1__a")).isEqualTo(15);
+            }
+            index.put(meta, message, chunks.subList(0, 2));
+            index.commit();
+            try (var raw = DirectoryReader.open(directory)) { assertThat(raw.numDocs()).isEqualTo(3); }
+            index.delete("a");
+            index.commit();
+            try (var raw = DirectoryReader.open(directory)) { assertThat(raw.numDocs()).isZero(); }
+        }
+    }
+
     @Test void emptyWordFormsKeepTheExistingAnalyzerAndCommitData() throws Exception {
         var file = connectionDir.resolve("word-forms.txt");
         assertThat(MailAnalyzers.analyzer(WordForms.load(file))).isSameAs(MailAnalyzers.analyzer());
         try (var index = MailIndex.openWriter(connectionDir)) {
-            index.put(meta("a", "f1", "101"), null, "договоры писем", null);
+            index.put(meta("a", "f1", "101"), null, mail.mcp.convert.MarkdownChunker.split(null, "договоры писем"));
             index.commit();
         }
         try (var directory = FSDirectory.open(connectionDir.resolve("index"));
@@ -100,7 +127,7 @@ class MailIndexTest {
         Files.writeString(file, "письмо писем");
         var first = WordForms.load(file);
         try (var index = MailIndex.openWriter(connectionDir, false, first)) {
-            index.put(meta("a", "f1", "101"), null, "писем", null);
+            index.put(meta("a", "f1", "101"), null, mail.mcp.convert.MarkdownChunker.split(null, "писем"));
             index.commit();
         }
         Files.writeString(file, "# same rules\nписьмо  писем писем\n");
@@ -115,7 +142,7 @@ class MailIndexTest {
         }
         try (var index = MailIndex.openWriter(connectionDir, false, changed)) {
             assertThat(index.keys()).isEmpty();
-            index.put(meta("b", "f1", "102"), null, "дети", null);
+            index.put(meta("b", "f1", "102"), null, mail.mcp.convert.MarkdownChunker.split(null, "дети"));
             index.commit();
         }
         try (var directory = FSDirectory.open(connectionDir.resolve("index"));
@@ -148,8 +175,8 @@ class MailIndexTest {
                 Instant.parse("2026-10-25T12:00:00Z"), MessageState.CONVERTED, null, null, null, null,
                 "900", java.util.List.of("Inbox", "My Project"));
         try (var index = MailIndex.openWriter(connectionDir)) {
-            index.put(labelled, null, "Body text", null);
-            index.put(meta("b", "f1", "102"), null, "Body text", null);
+            index.put(labelled, null, mail.mcp.convert.MarkdownChunker.split(null, "Body text"));
+            index.put(meta("b", "f1", "102"), null, mail.mcp.convert.MarkdownChunker.split(null, "Body text"));
             index.commit();
             assertThat(index.keysByStableId("900")).containsExactly("a");
         }
@@ -185,12 +212,12 @@ class MailIndexTest {
         try (var reader = MailIndexReader.open(connectionDir).orElseThrow()) { assertThat(reader.current()).isTrue(); }
         try (var directory = FSDirectory.open(connectionDir.resolve("index"));
              var reader = DirectoryReader.open(directory)) {
-            assertThat(reader.getIndexCommit().getUserData().get("schema")).isEqualTo("5");
+            assertThat(reader.getIndexCommit().getUserData().get("schema")).isEqualTo("6");
         }
     }
 
     @Test void recreateFlagEmptiesTheIndex() {
-        try (var index = MailIndex.openWriter(connectionDir)) { index.put(meta("a", "f1", "101"), null, null, null); }
+        try (var index = MailIndex.openWriter(connectionDir)) { index.put(meta("a", "f1", "101"), null, java.util.List.of()); }
         try (var index = MailIndex.openWriter(connectionDir, true)) { assertThat(index.keys()).isEmpty(); }
         try (var reader = MailIndexReader.open(connectionDir).orElseThrow()) { assertThat(reader.current()).isTrue(); }
     }
@@ -199,7 +226,7 @@ class MailIndexTest {
         var message = new mail.mcp.model.MailMessage("Subject",
                 java.util.List.of(new mail.mcp.model.Address("Name", "ivan.testov@example.com")),
                 null, null, null, null, null, null, null);
-        try (var index = MailIndex.openWriter(connectionDir)) { index.put(meta("a", "f1", "101"), message, null, null); }
+        try (var index = MailIndex.openWriter(connectionDir)) { index.put(meta("a", "f1", "101"), message, java.util.List.of()); }
         try (var reader = MailIndexReader.open(connectionDir).orElseThrow()) {
             assertThat(reader.search("IVAN.TESTOV@EXAMPLE.COM", SearchField.FROM, null, 0, 20).total()).isEqualTo(1);
             assertThat(reader.search("ivan.testov", SearchField.FROM, null, 0, 20).total()).isZero();
@@ -214,10 +241,10 @@ class MailIndexTest {
         try (var index = MailIndex.openWriter(connectionDir)) {
             assertThat(index.keys()).isEmpty();
             assertThat(index.folderRefs("f1")).isEmpty();
-            index.put(meta(key, "f1", "101"), null, null, null);
+            index.put(meta(key, "f1", "101"), null, java.util.List.of());
             assertThat(index.keys()).containsExactly(key);
             assertThat(index.folderRefs("f1")).containsExactlyEntriesOf(Map.of("101", key));
-            index.put(meta(key, "f2", "102"), null, null, null);
+            index.put(meta(key, "f2", "102"), null, java.util.List.of());
             assertThat(index.keys()).containsExactly(key);
             assertThat(index.folderRefs("f1")).isEmpty();
             assertThat(index.folderRefs("f2")).containsExactlyEntriesOf(Map.of("102", key));
@@ -233,9 +260,9 @@ class MailIndexTest {
         String b = store.newKey();
         String c = store.newKey();
         try (var index = MailIndex.openWriter(connectionDir)) {
-            index.put(meta(a, "f1", "101"), null, null, null);
-            index.put(meta(b, "f10", "102"), null, null, null);
-            index.put(meta(c, "f1", "AAMk/x+y="), null, null, null);
+            index.put(meta(a, "f1", "101"), null, java.util.List.of());
+            index.put(meta(b, "f10", "102"), null, java.util.List.of());
+            index.put(meta(c, "f1", "AAMk/x+y="), null, java.util.List.of());
             assertThat(index.folderRefs("f1")).containsExactlyInAnyOrderEntriesOf(
                     Map.of("101", a, "AAMk/x+y=", c));
             assertThat(index.folderRefs("f10")).containsExactlyEntriesOf(Map.of("102", b));
@@ -247,9 +274,9 @@ class MailIndexTest {
         String a = store().newKey();
         String b = store().newKey();
         try (var index = MailIndex.openWriter(connectionDir)) {
-            index.put(meta(a, "f1", "101"), null, null, null);
+            index.put(meta(a, "f1", "101"), null, java.util.List.of());
             index.commit();
-            index.put(meta(b, "f1", "102"), null, null, null);
+            index.put(meta(b, "f1", "102"), null, java.util.List.of());
         }
         try (var index = MailIndex.openWriter(connectionDir)) {
             assertThat(index.keys()).containsExactlyInAnyOrder(a, b);
@@ -259,7 +286,7 @@ class MailIndexTest {
              var reader = DirectoryReader.open(directory)) {
             var document = reader.storedFields().document(0);
             assertThat(document.getFields()).extracting(field -> field.name())
-                    .containsExactlyInAnyOrder("key", "ref", "folder", "state");
+                    .containsExactlyInAnyOrder("owner", "catalog", "key", "ref", "folder", "state");
             assertThat(document.get("folder")).isEqualTo("INBOX");
             assertThat(document.get("state")).isEqualTo("downloaded");
         }
@@ -287,13 +314,13 @@ class MailIndexTest {
         store.createMessageDir(b);
         save(store, alreadyIndexed);
         try (var index = MailIndex.openWriter(connectionDir)) {
-            index.put(meta(c, "f1", "103"), null, null, null);
-            index.put(alreadyIndexed, null, null, null);
+            index.put(meta(c, "f1", "103"), null, java.util.List.of());
+            index.put(alreadyIndexed, null, java.util.List.of());
             // Matching indexed identities need no restoration; metadata is checked for reassignment.
             var missingKeys = index.reconcile(store);
             assertThat(missingKeys).containsExactly(a.key());
             assertThat(index.keys()).containsExactly(alreadyIndexed.key());
-            for (String missing : missingKeys) { index.put(store.readMeta(missing).orElseThrow(), null, null, null); }
+            for (String missing : missingKeys) { index.put(store.readMeta(missing).orElseThrow(), null, java.util.List.of()); }
             index.commit();
             assertThat(index.keys()).containsExactlyInAnyOrder(a.key(), alreadyIndexed.key());
             assertThat(index.folderRefs("f1")).containsExactlyEntriesOf(Map.of("101", a.key()));
@@ -313,8 +340,11 @@ class MailIndexTest {
                 Instant.parse("2026-10-25T12:00:00Z"), MessageState.CONVERTED, null);
         save(store, old);
         Files.writeString(store.messageDir(key).resolve(MessageStore.MESSAGE_FILE), "Subject: Saved\r\n\r\nOriginal body");
-        Files.writeString(store.messageDir(key).resolve(MessageStore.BODY_FILE), "Saved Markdown");
-        try (var index = MailIndex.openWriter(connectionDir)) { index.put(old, null, null, null); }
+        Files.writeString(store.messageDir(key).resolve("body.md"), "Saved Markdown");
+        try (var index = MailIndex.openWriter(connectionDir)) {
+            var p = new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("unused")).load(old);
+            index.put(old, p.message(), p.chunks());
+        }
         var moved = new MessageMeta(key, "f2", "Archive", "new/ref", old.size(), old.sha256(), old.downloadedAt(),
                 old.state(), null);
         store.writeMeta(moved);
@@ -326,13 +356,12 @@ class MailIndexTest {
             assertThat(index.folderRefs("f2")).containsEntry("new/ref", key);
             assertThat(index.reconcile(store)).isEmpty();
         }
-        try (var directory = FSDirectory.open(connectionDir.resolve("index")); var reader = DirectoryReader.open(directory)) {
-            var document = reader.storedFields().document(0);
-            assertThat(document.get("body")).isEqualTo("Saved Markdown");
-            assertThat(document.get("subject")).isEqualTo("Saved");
-            assertThat(document.get("folder")).isEqualTo("Archive");
+        try (var reader = MailIndexReader.open(connectionDir).orElseThrow()) {
+            assertThat(reader.passage(key, null, 0, 1).text()).isEqualTo("Original body");
+            assertThat(reader.entry(key).card().subject()).isEqualTo("Saved");
+            assertThat(reader.entry(key).folder()).isEqualTo("Archive");
         }
-        assertThat(Files.readString(store.messageDir(key).resolve(MessageStore.BODY_FILE))).isEqualTo("Saved Markdown");
+        assertThat(Files.readString(store.messageDir(key).resolve("body.md"))).isEqualTo("Saved Markdown");
     }
 
     @Test void deletedIndexIsRestoredFromDisk() throws IOException {
@@ -346,7 +375,7 @@ class MailIndexTest {
         try (var index = MailIndex.openWriter(connectionDir)) {
             for (var meta : new MessageMeta[] { a, b, c }) {
                 save(store, meta);
-                index.put(meta, null, null, null);
+                index.put(meta, null, java.util.List.of());
             }
             keys = index.keys();
             f1 = index.folderRefs("f1");
@@ -361,7 +390,7 @@ class MailIndexTest {
         assertThat(indexDir).doesNotExist();
         try (var index = MailIndex.openWriter(connectionDir)) {
             assertThat(index.keys()).isEmpty();
-            for (String missing : index.reconcile(store)) { index.put(store.readMeta(missing).orElseThrow(), null, null, null); }
+            for (String missing : index.reconcile(store)) { index.put(store.readMeta(missing).orElseThrow(), null, java.util.List.of()); }
             index.commit();
             assertThat(index.keys()).isEqualTo(keys);
             assertThat(index.folderRefs("f1")).isEqualTo(f1);
@@ -376,7 +405,7 @@ class MailIndexTest {
                 Instant.parse("2026-10-25T12:00:00Z"), MessageState.FAILED, "Synthetic download failure");
         save(store, meta);
         try (var index = MailIndex.openWriter(connectionDir)) {
-            for (String missing : index.reconcile(store)) { index.put(store.readMeta(missing).orElseThrow(), null, null, null); }
+            for (String missing : index.reconcile(store)) { index.put(store.readMeta(missing).orElseThrow(), null, java.util.List.of()); }
             index.commit();
             assertThat(index.keys()).containsExactly(key);
             assertThat(index.folderRefs("f1")).containsExactlyEntriesOf(Map.of("101", key));
@@ -387,7 +416,7 @@ class MailIndexTest {
              var reader = DirectoryReader.open(directory)) {
             var document = reader.storedFields().document(0);
             assertThat(document.getFields()).extracting(field -> field.name())
-                    .containsExactlyInAnyOrder("key", "ref", "folder", "state", "error");
+                    .containsExactlyInAnyOrder("owner", "catalog", "key", "ref", "folder", "state", "error");
             assertThat(document.get("state")).isEqualTo("failed");
             assertThat(document.get("error")).isEqualTo(meta.error());
             assertThat(reader.leaves().getFirst().reader().getFieldInfos().fieldInfo("error").getIndexOptions())
@@ -408,14 +437,14 @@ class MailIndexTest {
                 java.util.List.of(new mail.mcp.model.AttachmentInfo("1__part", null, "application/octet-stream", 1, null, false, null, null),
                         new mail.mcp.model.AttachmentInfo("2__file.txt", "file.txt", "text/plain", 1, null, false, null, null)));
         try (var index = MailIndex.openWriter(connectionDir)) {
-            index.put(meta, message, "Indexed body", null);
+            index.put(meta, message, mail.mcp.convert.MarkdownChunker.split(null, "Indexed body"));
             index.commit();
         }
         try (var directory = FSDirectory.open(connectionDir.resolve("index"));
              var reader = DirectoryReader.open(directory)) {
             var searcher = new org.apache.lucene.search.IndexSearcher(reader);
             var hit = searcher.search(org.apache.lucene.document.LongPoint.newExactQuery("date", date.toEpochMilli()), 1);
-            assertThat(hit.totalHits.value()).isEqualTo(1);
+            assertThat(hit.totalHits.value()).isEqualTo(2);
             var document = reader.storedFields().document(hit.scoreDocs[0].doc);
             assertThat(document.getField("date").numericValue().longValue()).isEqualTo(date.toEpochMilli());
             var values = reader.leaves().getFirst().reader().getNumericDocValues("date");
@@ -428,7 +457,8 @@ class MailIndexTest {
             assertThat(document.get("messageId")).isEqualTo(message.messageId());
             assertThat(document.get("inReplyTo")).isEqualTo(message.inReplyTo());
             assertThat(document.getValues("references")).containsExactlyElementsOf(message.references());
-            assertThat(document.get("body")).isEqualTo("Indexed body");
+            assertThat(document.get("body")).isNull();
+            assertThat(reader.storedFields().document(1).get("body")).isEqualTo("Indexed body");
             assertThat(document.get("attachmentNames")).isEqualTo("1__part\nfile.txt");
             assertThat(searcher.count(new org.apache.lucene.search.TermQuery(
                     new org.apache.lucene.index.Term("body", "indexed")))).isEqualTo(1);
@@ -442,7 +472,7 @@ class MailIndexTest {
                 Instant.parse("2026-10-25T12:00:00Z"), MessageState.CONVERTED, null, null, true, false);
         save(store, meta);
         Files.writeString(store.messageDir(key).resolve(MessageStore.MESSAGE_FILE), "Subject: Saved\r\n\r\nOriginal body");
-        Files.writeString(store.messageDir(key).resolve(MessageStore.BODY_FILE), "Saved Markdown");
+        Files.writeString(store.messageDir(key).resolve("body.md"), "Saved Markdown");
         // A schema-3 commit must rebuild automatically without source access.
         try (var directory = FSDirectory.open(connectionDir.resolve("index"));
              var writer = new org.apache.lucene.index.IndexWriter(directory, new org.apache.lucene.index.IndexWriterConfig())) {
@@ -479,7 +509,7 @@ class MailIndexTest {
             var document = reader.storedFields().document(hit.scoreDocs[0].doc);
             assertThat(document.get("read")).isEqualTo("false");
             assertThat(document.get("flagged")).isEqualTo("true");
-            assertThat(document.get("body")).isEqualTo("Saved Markdown");
+            assertThat(document.get("body")).isNull();
             assertThat(searcher.count(new org.apache.lucene.search.TermQuery(new org.apache.lucene.index.Term("read", "false")))).isEqualTo(1);
         }
         try (var index = MailIndex.openWriter(connectionDir, true)) { mail.mcp.sync.SyncRunner.restore(store, index, processor); }
@@ -488,7 +518,7 @@ class MailIndexTest {
             assertThat(card.read()).isFalse(); assertThat(card.flagged()).isTrue();
         }
         assertThat(store.readMeta(key)).contains(updated);
-        assertThat(Files.readString(store.messageDir(key).resolve(MessageStore.BODY_FILE))).isEqualTo("Saved Markdown");
+        assertThat(Files.readString(store.messageDir(key).resolve("body.md"))).isEqualTo("Saved Markdown");
     }
 
 }

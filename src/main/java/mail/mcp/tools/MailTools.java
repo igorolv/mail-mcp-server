@@ -1,6 +1,5 @@
 package mail.mcp.tools;
 
-import jakarta.mail.MessagingException;
 import mail.mcp.api.AttachmentRef;
 import mail.mcp.api.FolderInfo;
 import mail.mcp.api.GetMessageResult;
@@ -10,11 +9,8 @@ import mail.mcp.api.ListMessagesResult;
 import mail.mcp.api.MessageSummary;
 import mail.mcp.connections.ConnectionRegistry;
 import mail.mcp.index.MailIndexReader;
-import mail.mcp.mime.MimeReader;
-import mail.mcp.mime.Containers;
 import mail.mcp.model.Address;
 import mail.mcp.model.DateRange;
-import mail.mcp.model.MailMessage;
 import mail.mcp.redaction.SecretRedactor;
 import mail.mcp.store.MessageStore;
 import mail.mcp.sync.SyncService;
@@ -26,8 +22,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Autowired;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.util.List;
 
@@ -133,11 +127,11 @@ public class MailTools {
     }
 
     @McpTool(description = "Read one locally stored message: headers, a body chunk as Markdown, and an " +
-            "attachment list. nextOffset continues only the body; headers and the attachment list are " +
+            "attachment list. nextChunk continues only the body; headers and the attachment list are " +
             "returned on each call. If body is absent, saved body text is unavailable; inspect state " +
             "and error rather than assuming the original message was empty.\n\n" +
             "When reviewing many messages, do not open every card; choose from the list first. To check " +
-            "a message, use a small maxChars, and continue with nextOffset if it looks relevant.\n\n" +
+            "a message, start at chunk 0 or snippetChunk and continue with nextChunk if relevant.\n\n" +
             "To read an attachment, call getAttachment with the same connection and key, and " +
             "file=attachments[].file. Use file, not name or path. The list includes files extracted " +
             "from attached archives and messages; parent is the containing attachment's file. " +
@@ -147,50 +141,36 @@ public class MailTools {
             @McpToolParam(description = "Connection name from listConnections") String connection,
             @McpToolParam(description = "Local message key from listMessages, search or getThread in this " +
                     "connection; use key, not the Message-ID header") String key,
-            @McpToolParam(description = "Body character offset, default 0. To continue, keep the same " +
-                    "connection and key and use nextOffset from this tool. Stop when there is no nextOffset", required = false) Integer offset,
-            @McpToolParam(description = "Body characters per chunk: 1 to 100000, default 20000; larger values " +
-                    "are capped at 100000", required = false) Integer maxChars) {
+            @McpToolParam(description = "Zero-based chunk, default 0. Use snippetChunk from search or nextChunk " +
+                    "from the previous read of this source", required = false) Integer chunk) {
         long start = System.nanoTime();
         try {
-            int position = offset(offset);
-            int size = bounded(maxChars, 20_000, 100_000, "maxChars");
             var definition = registry.definition(connection);
             var store = new MessageStore(definition.connectionDir(), mapper);
             var directory = store.messageDir(key).toAbsolutePath();
-            var meta = store.readMeta(key).orElseThrow(() -> new IllegalArgumentException("Unknown message key"));
-            MailMessage message = null;
-            var eml = directory.resolve(MessageStore.MESSAGE_FILE);
-            if (Files.exists(eml)) {
-                try { message = Containers.expand(MimeReader.read(eml, null).message(),
-                        directory.resolve(MessageStore.ATTACHMENTS_DIR), false); }
-                catch (MessagingException | IOException | RuntimeException e) { /* metadata/body remain readable */ }
+            final GetMessageResult result;
+            try (var reader = openIndex(definition.connectionDir())) {
+                var entry = reader.entry(key);
+                var card = entry.card();
+                var catalog = entry.catalog();
+                var message = catalog.message();
+                var body = reader.passage(key, null, chunk, catalog.count(null));
+                var attachments = message == null ? List.<AttachmentRef>of() : message.attachments().stream().map(a -> {
+                    var path = directory.resolve(MessageStore.ATTACHMENTS_DIR).resolve(a.file());
+                    return new AttachmentRef(a.file(), redactor.text(a.name()), a.contentType(), a.size(), a.inline(),
+                            Files.isRegularFile(path) ? path.toString() : null, catalog.count(a.file()), a.parent());
+                }).toList();
+                result = new GetMessageResult(key, redactor.text(entry.folder()), card.state(), redactor.text(entry.error()),
+                        redactor.text(card.subject()), message == null ? null : display(message.from()),
+                        message == null ? null : display(message.to()), message == null ? null : display(message.cc()),
+                        message == null ? null : message.date(), message == null ? null : redactor.text(message.messageId()),
+                        message == null ? null : redactor.text(message.inReplyTo()), message == null ? null : redactor.texts(message.references()),
+                        redactor.text(body.text()), body.chunk(), body.totalChunks(), body.nextChunk(), redactor.text(body.breadcrumb()),
+                        attachments, directory.toString(), card.read(), card.flagged(),
+                        card.labels() == null ? null : redactor.texts(card.labels()));
             }
-            var bodyFile = directory.resolve(MessageStore.BODY_FILE);
-            String body = redactor.text(Files.exists(bodyFile) ? Files.readString(bodyFile) : null);
-            int length = body == null ? 0 : body.length();
-            int end = (int) Math.min(length, (long) position + size);
-            String chunk = body == null ? null : body.substring(Math.min(position, length), end);
-            Integer next = end < length ? end : null;
-            var attachments = message == null ? List.<AttachmentRef>of() : message.attachments().stream().map(a -> {
-                var path = directory.resolve(MessageStore.ATTACHMENTS_DIR).resolve(a.file());
-                return new AttachmentRef(a.file(), redactor.text(a.name()), a.contentType(), a.size(), a.inline(),
-                        Files.exists(path) ? path.toString() : null,
-                        Files.exists(path.resolveSibling(a.file() + ".md"))
-                                ? path.resolveSibling(a.file() + ".md").toString() : null, a.parent());
-            }).toList();
-            var result = new GetMessageResult(key, redactor.text(meta.folder()), meta.state().id(), redactor.text(meta.error()),
-                    message == null ? null : redactor.text(message.subject()), message == null ? null : display(message.from()),
-                    message == null ? null : display(message.to()), message == null ? null : display(message.cc()),
-                    message == null ? null : message.date(), message == null ? null : redactor.text(message.messageId()),
-                    message == null ? null : redactor.text(message.inReplyTo()), message == null ? null : redactor.texts(message.references()),
-                    chunk, position, next, length, attachments, directory.toString(), meta.read(), meta.flagged(),
-                    meta.labels() == null ? null : redactor.texts(meta.labels()));
             ToolLogger.completed(log, "getMessage", start);
             return result;
-        } catch (IOException e) {
-            ToolLogger.failed(log, "getMessage", start, e.getClass().getSimpleName());
-            throw new UncheckedIOException(e);
         } catch (RuntimeException e) {
             ToolLogger.failed(log, "getMessage", start, e.getClass().getSimpleName());
             throw e;
@@ -203,52 +183,46 @@ public class MailTools {
             "empty. The original may still be available at path; path is absent if the file is missing.\n\n" +
             "Get file from getMessage's attachments[].file or a search hit's snippetAttachmentFile, " +
             "keeping that message's connection and key. To continue a long text, call this tool again " +
-            "with the same connection, key and file and offset=nextOffset. Stop when there is no nextOffset.", generateOutputSchema = true,
+            "with the same connection, key and file and chunk=nextChunk. Stop when there is no nextChunk.", generateOutputSchema = true,
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true))
     public GetAttachmentResult getAttachment(
             @McpToolParam(description = "Connection name from listConnections") String connection,
             @McpToolParam(description = "Local key of the message containing this attachment, from getMessage " +
                     "or the search hit; use the same connection") String key,
             @McpToolParam(description = "Exact attachments[].file from getMessage or snippetAttachmentFile " +
-                    "from search for this message. Use this value unchanged, not name, path or textPath") String file,
-            @McpToolParam(description = "Text character offset, default 0. Use nextOffset from this tool to " +
-                    "continue this attachment, not an offset from message-body or search results", required = false) Integer offset,
-            @McpToolParam(description = "Text characters per chunk: 1 to 100000, default 20000; larger values " +
-                    "are capped at 100000", required = false) Integer maxChars) {
+                    "from search for this message. Use this value unchanged, not name or path") String file,
+            @McpToolParam(description = "Zero-based chunk, default 0. Use snippetChunk from search or nextChunk " +
+                    "from the previous read of this source", required = false) Integer chunk) {
         long start = System.nanoTime();
         try {
-            int position = offset(offset);
-            int size = bounded(maxChars, 20_000, 100_000, "maxChars");
             var definition = registry.definition(connection);
             var store = new MessageStore(definition.connectionDir(), mapper);
             var directory = store.messageDir(key).toAbsolutePath();
-            store.readMeta(key).orElseThrow(() -> new IllegalArgumentException("Unknown message key"));
-            final MailMessage message;
-            try { message = Containers.expand(MimeReader.read(directory.resolve(MessageStore.MESSAGE_FILE), null)
-                    .message(), directory.resolve(MessageStore.ATTACHMENTS_DIR), false); }
-            catch (MessagingException | IOException | RuntimeException e) {
-                throw new IllegalArgumentException("Attachment list is unavailable");
+            final GetAttachmentResult result;
+            try (var reader = openIndex(definition.connectionDir())) {
+                var catalog = reader.entry(key).catalog();
+                if (catalog.message() == null) { throw new IllegalArgumentException("Attachment list is unavailable"); }
+                var attachment = catalog.message().attachments().stream().filter(a -> a.file().equals(file)).findFirst()
+                        .orElseThrow(() -> new IllegalArgumentException("Unknown attachment file; use getMessage"));
+                var path = directory.resolve(MessageStore.ATTACHMENTS_DIR).resolve(attachment.file());
+                var text = reader.passage(key, file, chunk, catalog.count(file));
+                result = new GetAttachmentResult(key, file, redactor.text(attachment.name()), attachment.contentType(),
+                        attachment.size(), Files.isRegularFile(path) ? path.toString() : null, redactor.text(text.text()),
+                        text.chunk(), text.totalChunks(), text.nextChunk(), redactor.text(text.breadcrumb()));
             }
-            var attachment = message.attachments().stream().filter(a -> a.file().equals(file)).findFirst()
-                    .orElseThrow(() -> new IllegalArgumentException("Unknown attachment file; use getMessage"));
-            var path = directory.resolve(MessageStore.ATTACHMENTS_DIR).resolve(attachment.file());
-            var textPath = path.resolveSibling(attachment.file() + ".md");
-            String text = redactor.text(Files.exists(textPath) ? Files.readString(textPath) : null);
-            int length = text == null ? 0 : text.length();
-            int end = (int) Math.min(length, (long) position + size);
-            String chunk = text == null ? null : text.substring(Math.min(position, length), end);
-            var result = new GetAttachmentResult(key, attachment.file(), redactor.text(attachment.name()), attachment.contentType(),
-                    attachment.size(), Files.exists(path) ? path.toString() : null,
-                    text == null ? null : textPath.toString(), chunk, position, end < length ? end : null, length);
             ToolLogger.completed(log, "getAttachment", start);
             return result;
-        } catch (IOException e) {
-            ToolLogger.failed(log, "getAttachment", start, e.getClass().getSimpleName());
-            throw new UncheckedIOException(e);
         } catch (RuntimeException e) {
             ToolLogger.failed(log, "getAttachment", start, e.getClass().getSimpleName());
             throw e;
         }
+    }
+
+    private static MailIndexReader openIndex(java.nio.file.Path directory) {
+        var reader = MailIndexReader.open(directory).orElseThrow(() -> new IllegalArgumentException("Unknown message key"));
+        if (reader.current()) { return reader; }
+        reader.close();
+        throw new IllegalStateException("The index was built by an older version; run 'mail-reindex <connection>' or start a sync");
     }
 
     private List<String> display(List<Address> addresses) {

@@ -51,6 +51,33 @@ class MessageProcessorTest {
         return meta;
     }
 
+    private static String body(Processed p) {
+        return p.chunks().stream().filter(c -> c.file() == null).map(c -> c.text()).findFirst().orElse(null);
+    }
+
+    private static String attachmentsText(Processed p) {
+        return p.chunks().stream().filter(c -> c.file() != null).map(c -> c.text())
+                .reduce((a, b) -> a + "\n\n" + b).orElse(null);
+    }
+
+    @Test void convertsWithoutTextSidecars() throws Exception {
+        var meta = message("M01");
+        var dir = store().messageDir(meta.key());
+        Files.writeString(dir.resolve("message.eml"), "Content-Type: text/plain\r\n"
+                + "Content-Disposition: attachment; filename=notes.md\r\n\r\n# Original");
+        var p = processor().process(meta);
+        assertThat(dir.resolve("attachments/1__notes.md")).hasContent("# Original");
+        assertThat(dir.resolve("attachments/1__notes.md.md")).doesNotExist();
+        assertThat(dir.resolve("body.md")).doesNotExist();
+        assertThat(dir.resolve("chunks.jsonl")).doesNotExist();
+        assertThat(store().readMeta(meta.key())).contains(p.meta());
+        assertThat(Files.readString(dir.resolve("meta.json"))).doesNotContain("chunks", "contentVersion");
+        var nested = processor().process(archiveMessage());
+        var files = store().messageDir(nested.meta().key()).resolve("attachments");
+        assertThat(files.resolve("2__entry.txt")).hasContent("Archive needle text");
+        assertThat(files.resolve("2__entry.txt.md")).doesNotExist();
+    }
+
     @Test void reprocessingPreservesRemoteFingerprint() throws Exception {
         var old = message("M01");
         var fingerprint = new mail.mcp.model.MessageFingerprint("<remote@example.com>", 987654L,
@@ -76,9 +103,9 @@ class MessageProcessorTest {
         assertThat(result.meta().state()).isEqualTo(MessageState.CONVERTED);
         assertThat(result.meta().error()).isNull();
         assertThat(store().readMeta(meta.key())).contains(result.meta());
-        assertThat(result.body()).contains("Проект макета");
+        assertThat(body(result)).contains("Проект макета");
         Path directory = store().messageDir(meta.key());
-        assertThat(Files.readString(directory.resolve(MessageStore.BODY_FILE))).isEqualTo(result.body());
+        assertThat(directory.resolve("body.md")).doesNotExist();
         assertThat(result.message().attachments()).hasSize(1);
         var attachment = result.message().attachments().getFirst();
         assertThat(Files.size(directory.resolve(MessageStore.ATTACHMENTS_DIR).resolve(attachment.file())))
@@ -96,8 +123,8 @@ class MessageProcessorTest {
                     .filter(p -> p.toString().endsWith(".expected.json")).findFirst().orElseThrow();
         }
         var body = new JsonConfig().mailMcpObjectMapper().readTree(Files.readString(expectedFile)).get("body");
-        for (var text : body.get("textContains")) { assertThat(result.body()).contains(text.asString()); }
-        for (var text : body.get("textNotContains")) { assertThat(result.body()).doesNotContain(text.asString()); }
+        for (var text : body.get("textContains")) { assertThat(body(result)).contains(text.asString()); }
+        for (var text : body.get("textNotContains")) { assertThat(body(result)).doesNotContain(text.asString()); }
     }
 
     @Test void unreadableMessageIsFailedAndKeepsTheOriginal() throws Exception {
@@ -109,7 +136,7 @@ class MessageProcessorTest {
         assertThat(result.meta().state()).isEqualTo(MessageState.FAILED);
         assertThat(result.meta().error()).isEqualTo("MIME parsing failed (ParseException)");
         assertThat(result.message()).isNull();
-        assertThat(result.body()).isNull();
+        assertThat(body(result)).isNull();
         assertThat(store().readMeta(meta.key())).contains(result.meta());
         assertThat(Files.readAllBytes(eml)).isEqualTo(original);
 
@@ -124,14 +151,14 @@ class MessageProcessorTest {
         processor().process(meta);
         Path directory = store().messageDir(meta.key());
         Files.writeString(directory.resolve(MessageStore.ATTACHMENTS_DIR).resolve("stale.txt"), "old");
-        Files.writeString(directory.resolve(MessageStore.BODY_FILE), "old body");
+        Files.writeString(directory.resolve("body.md"), "old body");
         var result = processor().process(meta);
-        assertThat(Files.readString(directory.resolve(MessageStore.BODY_FILE))).isEqualTo(result.body());
+        assertThat(directory.resolve("body.md")).hasContent("old body");
         assertThat(directory.resolve(MessageStore.ATTACHMENTS_DIR).resolve("stale.txt")).doesNotExist();
         // A later version without attachments must also remove all earlier output.
         Files.writeString(directory.resolve(MessageStore.MESSAGE_FILE), "Subject: Empty\r\n\r\nnew body");
         result = processor().process(meta);
-        assertThat(result.body()).isEqualTo("new body");
+        assertThat(body(result)).isEqualTo("new body");
         assertThat(directory.resolve(MessageStore.ATTACHMENTS_DIR)).doesNotExist();
     }
 
@@ -142,15 +169,13 @@ class MessageProcessorTest {
         var loaded = processor().load(processed.meta());
         assertThat(loaded).isEqualTo(processed);
         assertThat(snapshot(directory)).isEqualTo(before);
-        Files.delete(directory.resolve(MessageStore.BODY_FILE));
-        assertThat(processor().load(processed.meta()).body()).isNull();
         Files.writeString(directory.resolve(MessageStore.MESSAGE_FILE),
                 "Content-Type: multipart/mixed; boundary=missing\r\n\r\nnot a multipart");
         before = snapshot(directory);
         loaded = processor().load(processed.meta());
         assertThat(loaded.meta()).isEqualTo(processed.meta());
         assertThat(loaded.message()).isNull();
-        assertThat(loaded.body()).isNull();
+        assertThat(body(loaded)).isNull();
         assertThat(snapshot(directory)).isEqualTo(before);
     }
 
@@ -184,14 +209,14 @@ class MessageProcessorTest {
         return meta;
     }
 
-    @Test void attachmentMarkdownIsWrittenNextToTheFile() throws Exception {
+    @Test void attachmentTextStaysInMemory() throws Exception {
         var result = processor().process(attachmentsMessage());
         var attachments = store().messageDir(result.meta().key()).resolve(MessageStore.ATTACHMENTS_DIR);
         assertThat(result.message().attachments().getFirst().charset()).isEqualTo("utf-8");
         assertThat(result.message().attachments().getLast().charset()).isNull();
-        assertThat(Files.readString(attachments.resolve("1__first.txt.md"))).isEqualTo("First attachment");
-        assertThat(Files.readString(attachments.resolve("3__last.txt.md"))).isEqualTo("Last attachment");
-        assertThat(result.attachmentText()).isEqualTo("First attachment\n\nLast attachment");
+        assertThat(attachments.resolve("1__first.txt.md")).doesNotExist();
+        assertThat(attachments.resolve("3__last.txt.md")).doesNotExist();
+        assertThat(attachmentsText(result)).isEqualTo("First attachment\n\nLast attachment");
     }
 
     @Test void failedAttachmentLeavesTheMessageConverted() throws Exception {
@@ -202,21 +227,21 @@ class MessageProcessorTest {
         var attachments = store().messageDir(result.meta().key()).resolve(MessageStore.ATTACHMENTS_DIR);
         assertThat(attachments.resolve("2__broken.pdf")).isRegularFile();
         assertThat(attachments.resolve("2__broken.pdf.md")).doesNotExist();
-        assertThat(result.attachmentText()).contains("First attachment", "Last attachment");
+        assertThat(attachmentsText(result)).contains("First attachment", "Last attachment");
     }
 
-    @Test void loadReadsAttachmentMarkdown() throws Exception {
+    @Test void loadIgnoresAttachmentMarkdown() throws Exception {
         var result = processor().process(attachmentsMessage());
         var directory = store().messageDir(result.meta().key());
         var attachments = directory.resolve(MessageStore.ATTACHMENTS_DIR);
         Files.writeString(attachments.resolve("1__first.txt.md"), "Saved Markdown");
-        Files.delete(attachments.resolve("3__last.txt.md"));
+        Files.delete(attachments.resolve("3__last.txt"));
         var before = snapshot(directory);
         var loaded = new MessageProcessor(store(), new Pandoc("unused")).load(result.meta());
-        assertThat(loaded.attachmentText()).isEqualTo("Saved Markdown");
+        assertThat(attachmentsText(loaded)).isEqualTo("First attachment");
         assertThat(snapshot(directory)).isEqualTo(before);
-        Files.delete(attachments.resolve("1__first.txt.md"));
-        assertThat(processor().load(result.meta()).attachmentText()).isNull();
+        Files.delete(attachments.resolve("1__first.txt"));
+        assertThat(attachmentsText(processor().load(result.meta()))).isNull();
     }
 
     private MessageMeta archiveMessage() throws Exception {
@@ -241,9 +266,9 @@ class MessageProcessorTest {
                 .containsExactly("1__archive.zip", "2__entry.txt");
         assertThat(result.message().attachments().getLast().parent()).isEqualTo("1__archive.zip");
         var attachments = store().messageDir(result.meta().key()).resolve(MessageStore.ATTACHMENTS_DIR);
-        assertThat(Files.readString(attachments.resolve("2__entry.txt.md"))).isEqualTo("Archive needle text");
+        assertThat(attachments.resolve("2__entry.txt.md")).doesNotExist();
         assertThat(attachments.resolve("1__archive.zip.md")).doesNotExist();
-        assertThat(result.attachmentText()).isEqualTo("Archive needle text");
+        assertThat(attachmentsText(result)).isEqualTo("Archive needle text");
     }
 
     @Test void oversizedNestedXlsxKeepsBinaryWithoutMarkdown() throws Exception {
@@ -263,7 +288,7 @@ class MessageProcessorTest {
         var attachments = directory.resolve(MessageStore.ATTACHMENTS_DIR);
         assertThat(Files.readAllBytes(attachments.resolve(nested.file()))).isEqualTo(workbook);
         assertThat(attachments.resolve(nested.file() + ".md")).doesNotExist();
-        assertThat(result.attachmentText()).isNull();
+        assertThat(attachmentsText(result)).isNull();
         assertThat(Files.readAllBytes(directory.resolve(MessageStore.MESSAGE_FILE))).isEqualTo(original);
     }
 
@@ -282,13 +307,13 @@ class MessageProcessorTest {
         Files.writeString(sidecar, XlsxText.extract(binary));
         String oldText = Files.readString(sidecar);
         var sidecarTime = Files.getLastModifiedTime(sidecar);
-        assertThat(processor().load(processed.meta()).attachmentText()).isEqualTo(oldText);
+        assertThat(attachmentsText(processor().load(processed.meta()))).isNull();
         try (var index = MailIndex.openWriter(temp, true)) {
             SyncRunner.restore(store(), index, processor());
         }
         try (var reader = MailIndexReader.open(temp).orElseThrow()) {
+            assertThat(reader.search("oversizedneedle", SearchField.ATTACHMENT_TEXT, null, 0, 10).total()).isZero();
             assertThat(reader.current()).isTrue();
-            assertThat(reader.search("oversizedneedle", SearchField.ATTACHMENT_TEXT, null, 0, 10).total()).isEqualTo(1);
         }
         assertThat(Files.readString(sidecar)).isEqualTo(oldText);
         assertThat(Files.getLastModifiedTime(sidecar)).isEqualTo(sidecarTime);
@@ -296,13 +321,13 @@ class MessageProcessorTest {
         var reprocessed = processor().process(processed.meta());
         assertThat(reprocessed.meta()).isEqualTo(processed.meta());
         assertThat(sidecar).doesNotExist();
-        assertThat(reprocessed.attachmentText()).isNull();
-        assertThat(processor().load(reprocessed.meta()).attachmentText()).isNull();
+        assertThat(attachmentsText(reprocessed)).isNull();
+        assertThat(attachmentsText(processor().load(reprocessed.meta()))).isNull();
         assertThat(Files.readAllBytes(binary)).isEqualTo(workbook);
         assertThat(Files.readAllBytes(eml)).isEqualTo(original);
         assertThat(Files.getLastModifiedTime(eml)).isEqualTo(emlTime);
         try (var index = MailIndex.openWriter(temp)) {
-            index.put(reprocessed.meta(), reprocessed.message(), reprocessed.body(), reprocessed.attachmentText());
+            index.put(reprocessed.meta(), reprocessed.message(), reprocessed.chunks());
             index.commit();
         }
         try (var reader = MailIndexReader.open(temp).orElseThrow()) {
@@ -371,11 +396,10 @@ class MessageProcessorTest {
         assertThat(snapshot(directory)).isEqualTo(before);
         // Old messages can list an entry before reprocessing has saved it or its Markdown.
         Files.delete(directory.resolve("attachments/2__entry.txt"));
-        Files.delete(directory.resolve("attachments/2__entry.txt.md"));
         before = snapshot(directory);
         var loaded = loader.load(result.meta());
         assertThat(loaded.message()).isEqualTo(result.message());
-        assertThat(loaded.attachmentText()).isNull();
+        assertThat(attachmentsText(loaded)).isNull();
         assertThat(snapshot(directory)).isEqualTo(before);
     }
 
@@ -390,18 +414,14 @@ class MessageProcessorTest {
             var processed = processor().process(meta);
             assertThat(processed.meta().state()).isEqualTo(MessageState.CONVERTED);
             assertThat(processed.meta().error()).isNull();
-            assertThat(processed.body()).isEqualTo(outer.body());
+            assertThat(body(processed)).isEqualTo(outer.body());
             assertThat(processed.message().attachments()).hasSize(id.equals("M09") ? 4 : 2);
             var last = processed.message().attachments().getLast();
-            Path markdown = directory.resolve(MessageStore.ATTACHMENTS_DIR).resolve(last.file() + ".md");
-            assertThat(markdown).isRegularFile();
-            assertThat(processed.attachmentText()).contains(Files.readString(markdown));
-            Path containerText = directory.resolve("attachments/" + (id.equals("M09") ? "2__nested.msg.md" : "1__winmail.dat.md"));
-            assertThat(containerText).isRegularFile();
-            assertThat(processed.attachmentText()).contains(Files.readString(containerText));
+            assertThat(processed.chunks()).extracting(c -> c.file()).contains(last.file(),
+                    id.equals("M09") ? "2__nested.msg" : "1__winmail.dat");
             assertThat(Files.readAllBytes(eml)).isEqualTo(original);
             var before = snapshot(directory);
-            assertThat(new MessageProcessor(store(), new Pandoc("unused")).load(processed.meta())).isEqualTo(processed);
+            assertThat(processor().load(processed.meta())).isEqualTo(processed);
             assertThat(snapshot(directory)).isEqualTo(before);
         }
     }
@@ -416,16 +436,15 @@ class MessageProcessorTest {
         var result = processor().process(meta);
         assertThat(result.meta().state()).isEqualTo(MessageState.CONVERTED);
         assertThat(result.meta().error()).isNull();
-        assertThat(result.body()).isEqualTo("Outer body");
+        assertThat(body(result)).isEqualTo("Outer body");
         assertThat(result.message().attachments()).extracting(a -> a.file())
                 .containsExactly("1__document.doc", "2__cells.xls", "3__slides.ppt", "4__broken.doc");
         var attachments = directory.resolve(MessageStore.ATTACHMENTS_DIR);
         for (var entry : result.message().attachments().subList(0, 3)) {
-            var sidecar = attachments.resolve(entry.file() + ".md");
-            assertThat(sidecar).isRegularFile();
-            assertThat(result.attachmentText()).contains(Files.readString(sidecar));
+            assertThat(attachments.resolve(entry.file() + ".md")).doesNotExist();
+            assertThat(result.chunks()).extracting(c -> c.file()).contains(entry.file());
         }
-        assertThat(result.attachmentText()).contains("Договор документа", "Договор таблицы", "Отчёт презентации");
+        assertThat(attachmentsText(result)).contains("Договор документа", "Договор таблицы", "Отчёт презентации");
         assertThat(attachments.resolve("4__broken.doc")).isRegularFile();
         assertThat(attachments.resolve("4__broken.doc.md")).doesNotExist();
         assertThat(Files.readAllBytes(eml)).isEqualTo(original);

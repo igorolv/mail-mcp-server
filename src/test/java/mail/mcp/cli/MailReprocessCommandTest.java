@@ -93,8 +93,11 @@ class MailReprocessCommandTest {
         try (var directory = FSDirectory.open(temp.resolve("test/index"));
              var reader = DirectoryReader.open(directory)) {
             var states = new ArrayList<String>();
-            for (int i = 0; i < reader.maxDoc(); i++) { states.add(reader.storedFields().document(i).get("state")); }
-            assertThat(states).containsExactlyInAnyOrder("converted", "converted", "failed");
+            for (int i = 0; i < reader.maxDoc(); i++) {
+                String state = reader.storedFields().document(i).get("state");
+                if (state != null) { states.add(state); }
+            }
+            assertThat(states).containsExactlyInAnyOrder("converted", "converted", "failed", "failed");
         }
     }
 

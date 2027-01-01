@@ -72,7 +72,7 @@ class SearchToolsTest {
             for (String word : List.of("письмо", "писем", "РЕБЁНОК", "дети", "человек", "люди")) {
                 String key = store.newKey();
                 writer.put(new MessageMeta(key, "f1", "INBOX", key, 0, null, Instant.now(),
-                        MessageState.CONVERTED, null), null, "Контекст " + word + " здесь.", null);
+                        MessageState.CONVERTED, null), null, mail.mcp.convert.MarkdownChunker.split(null, "Контекст " + word + " здесь."));
             }
             writer.commit();
         }
@@ -110,7 +110,7 @@ class SearchToolsTest {
                 new LocalFolder("f2", "Archive", "Archive", null)));
     }
 
-    @Test void searchReturnsCopiesWithKeysAndFolders() {
+    @Test void groupsChunksBeforeCopiesAndPaging() {
         var mapper = new JsonConfig().mailMcpObjectMapper();
         var otherDir = dir.resolve("other");
         var copyRegistry = new ConnectionRegistry(List.of(
@@ -126,10 +126,12 @@ class SearchToolsTest {
                 var meta = new MessageMeta(keys.get(i), i < 2 ? "f1" : "f2", "INBOX", keys.get(i), i, null,
                         Instant.now(), MessageState.CONVERTED, null, null, i == 0, i != 0);
                 writer.put(meta, i == 0 ? new MailMessage("Subject", message.from(), null, null, message.date(),
-                        "<first>", null, null, null) : message, "Needle", null);
+                        "<first>", null, null, null) : message, List.of(
+                                new mail.mcp.model.MailChunk(null, 0, null, "Needle"),
+                                new mail.mcp.model.MailChunk(null, 1, null, "Needle")));
             }
             other.put(new MessageMeta(keys.get(2), "f3", "INBOX", "remote", 0, null, Instant.now(), MessageState.CONVERTED, null),
-                    message, "Needle", null);
+                    message, mail.mcp.convert.MarkdownChunker.split(null, "Needle"));
             writer.commit();
             other.commit();
             var first = search.search("local", "Needle", "body", null, 0, 1);
@@ -140,6 +142,9 @@ class SearchToolsTest {
             assertThat(second.nextOffset()).isNull();
             var hit = second.hits().getFirst();
             assertThat(hit.key()).isEqualTo(keys.get(1));
+            assertThat(hit.snippetChunk()).isZero();
+            assertThat(search.summarizeSenders("local", null, "Needle", "body", null, null, null, null, null)
+                    .messages()).isEqualTo(first.total());
             assertThat(hit.copies()).containsExactly(new mail.mcp.api.MessageCopyInfo(keys.get(2), "f2"),
                     new mail.mcp.api.MessageCopyInfo(keys.get(3), "f2"));
             assertThat(hit.read()).isFalse();
@@ -177,25 +182,30 @@ class SearchToolsTest {
         var message = MimeReader.read(eml, directory.resolve("attachments")).message();
         String file = message.attachments().getFirst().file();
         String text = "A needle in the saved Markdown.";
-        Files.writeString(directory.resolve("attachments").resolve(file + ".md"), text);
         var meta = new MessageMeta(key, "f1", "INBOX", key, 0, null, Instant.now(), MessageState.CONVERTED, null);
         store.writeMeta(meta);
         var mapper = new JsonConfig().mailMcpObjectMapper();
         try (var index = MailIndex.openWriter(dir)) {
-            index.put(meta, message, "Unrelated body.", text);
+            index.put(meta, message, List.of(
+                    new mail.mcp.model.MailChunk(null, 0, null, "Unrelated body."),
+                    new mail.mcp.model.MailChunk(file, 0, "Intro", "Overview"),
+                    new mail.mcp.model.MailChunk(file, 1, "Details", text)));
             put(index, "f1");
             index.commit();
         }
+        Files.delete(eml);
         var hit = tools.search("local", "needle", "attachmentText", null, null, null).hits().getFirst();
         assertThat(hit.snippet()).contains("**needle**");
         assertThat(hit.snippetAttachmentFile()).isEqualTo(file);
         assertThat(hit.snippetAttachmentName()).isEqualTo("report.pdf");
         var mail = new MailTools(registry, new SyncService(registry,
                 () -> { throw new AssertionError("no pandoc"); }, mapper), mapper);
-        var attachment = mail.getAttachment("local", hit.key(), hit.snippetAttachmentFile(), null, null);
+        assertThat(hit.snippetChunk()).isOne();
+        var attachment = mail.getAttachment("local", hit.key(), hit.snippetAttachmentFile(), hit.snippetChunk());
+        assertThat(attachment.breadcrumb()).isEqualTo(hit.breadcrumb()).isEqualTo("Details");
         assertThat(attachment.text()).isEqualTo(text);
         assertThat(attachment.path()).isEqualTo(directory.resolve("attachments").resolve(file).toAbsolutePath().toString());
-        assertThat(hit.localPath()).isEqualTo(mail.getMessage("local", key, null, null).localPath());
+        assertThat(hit.localPath()).isEqualTo(mail.getMessage("local", key, null).localPath());
         var json = mapper.readTree(mapper.writeValueAsString(hit));
         assertThat(json.path("snippetAttachmentFile").asString()).isEqualTo(file);
         assertThat(json.path("snippetAttachmentName").asString()).isEqualTo("report.pdf");
@@ -213,7 +223,7 @@ class SearchToolsTest {
         store.writeMeta(meta);
         try (var index = MailIndex.openWriter(dir)) {
             index.put(meta, new MailMessage("Weekly report", List.of(new Address("Sender", "sender@example.com")),
-                    null, null, Instant.parse("2026-10-26T00:00:00Z"), null, null, null, List.of()), "Body text", null);
+                    null, null, Instant.parse("2026-10-26T00:00:00Z"), null, null, null, List.of()), mail.mcp.convert.MarkdownChunker.split(null, "Body text"));
             put(index, "f1");
             index.commit();
         }
@@ -234,7 +244,7 @@ class SearchToolsTest {
         index.put(meta, new MailMessage("Договор поставки", List.of(new Address("Sender", "sender@example.com")),
                 null, List.of(new Address("Copy", "copy@example.org")), Instant.parse("2026-10-26T00:00:00Z"),
                 null, null, null, List.of(new AttachmentInfo("1__report.txt", "Report_2026.txt", "text/plain", 1, null, false, null, null))),
-                "Согласуем договоры. Reporting results.", null);
+                mail.mcp.convert.MarkdownChunker.split(null, "Согласуем договоры. Reporting results."));
         return key;
     }
 
@@ -351,7 +361,7 @@ class SearchToolsTest {
             var message = new MailMessage("Flags", null, null, null, Instant.parse("2026-10-25T12:00:00Z"),
                     null, null, null, null);
             try (var writer = MailIndex.openWriter(dir)) {
-                writer.put(meta, message, "Needle", null);
+                writer.put(meta, message, mail.mcp.convert.MarkdownChunker.split(null, "Needle"));
                 writer.commit();
                 for (var result : List.of(tools.search("local", "Needle", "body", null, null, null),
                         tools.search("local", null, null, null, null, null, "2026-10-25", "2026-10-26"))) {

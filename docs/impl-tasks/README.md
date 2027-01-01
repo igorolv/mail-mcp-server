@@ -122,11 +122,18 @@ The reviewer checks; it does not fix. Work through every point and report what y
 
 ## Task list
 
-Next unused number: IT-33. Recording one brief preserves all other rows and dependency notes.
+Next unused number: IT-36. Recording one brief preserves all other rows and dependency notes.
 Accepted briefs are kept in git history; remaining real-mail checks are in `docs/plan.md`
 section 2.
 
-No implementation briefs remain. The remaining release work is in `docs/plan.md` section 4.
+Baseline: `61819d0` plus the revised Д42 design. Implement IT-33 first. IT-34 is retired.
+Start IT-35 only after IT-33 is reviewed, accepted and recorded. Use the accepted code
+and current engineering documents as its baseline. Neither brief depends on a stash.
+
+| Brief | Scope | Dependency |
+|---|---|---|
+| [IT-33](IT-33-lucene-chunks.md) | Д42. In-memory splitting, Lucene BM25 and chunk reads | First stage |
+| [IT-35](IT-35-vector-hybrid-search.md) | Д42. CPU model selection, local embeddings and hybrid search | Accepted IT-33 |
 
 ## Rules for every implementation session
 

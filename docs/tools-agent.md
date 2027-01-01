@@ -16,14 +16,14 @@ sync, grouped copies, missing attachment text). Keep converters, size-limit rati
 output schema in this document instead.
 
 Descriptions map returned local message keys and attachment `file` identifiers to the next
-tool call with the same connection. Listing offsets count cards; body and attachment offsets
-continue only their own text, using the issuing tool's `nextOffset`. Date parameter descriptions
+tool call with the same connection. Listing offsets count cards. Body and attachment reads
+continue independently with `nextChunk`. Date parameter descriptions
 are consistent between `search` and `listMessages`. User-facing reading and coverage details are
 in `docs/search.md`; background sync outcomes and cross-process locking are in `docs/clients.md`.
 
 The `search`, `listMessages` and `getMessage` descriptions give the order for reviewing many
 messages: list cards, choose from them, search text for what cards cannot show, then open only the
-chosen messages, using a small `maxChars` to check one. `search` also warns that a routine subject
+chosen messages. `search` also warns that a routine subject
 does not prove automated mail is unimportant and asks the agent to report what it did not open.
 This is guidance only; no tool enforces it.
 
@@ -36,9 +36,9 @@ This is guidance only; no tool enforces it.
 | `syncStatus` | Required `connection` | Current/last local run, `phase` reached, per-folder progress, summed downloaded/failed/removed counts, timestamps, error and `signInRejected`. No file means `never`, without a phase. |
 | `listFolders` | Required `connection` | Stored folder keys and paths, committed catalog counts and `synced` (cursor exists), in stored order. No index means zero counts. |
 | `listMessages` | Required `connection`, `folder`; optional `offset`, `limit`, `since`, `until` | Folder cards sorted by descending date (undated last), then key; total, offset, optional nextOffset. Offset defaults to 0; limit to 50, capped at 200. Unknown folder is an error. |
-| `getMessage` | Required `connection`, `key`; optional `offset`, `maxChars` | Metadata, MIME headers, body.md chunk, bodyLength, optional nextOffset and attachment file paths and optional Markdown `textPath`. Offset defaults to 0; maxChars to 20,000, capped at 100,000. Invalid/nonexistent UUID is an error. |
+| `getMessage` | Required `connection`, `key`, optional `chunk` | Indexed headers, body passage, attachment descriptors with counts and available paths. Invalid or unknown key is an error. |
 | `getThread` | Required `connection`, `key`; optional `offset`, `limit` | Local conversation cards across folders, ascending date (undated last), then key; exact total, offset and optional nextOffset. Offset defaults to 0; limit to 50, capped at 200. Invalid UUID or unknown connection is an error before opening the index. Missing index/anchor is an error. |
-| `getAttachment` | Required `connection`, `key`, `file`; optional `offset`, `maxChars` | Original file path and saved Markdown chunk, textPath, textLength and optional nextOffset. `file` must exactly match a stored filename in that message's expanded attachment list, including files inside EML, ZIP, MSG and TNEF containers. Unknown file (including traversal or another message's filename) is an error. Offset defaults to 0; maxChars to 20,000, capped at 100,000. |
+| `getAttachment` | Required `connection`, `key`, `file`, optional `chunk` | Original path when available and indexed attachment passage. Unknown exact filename is an error. |
 | `search` | Required `connection`; optional `query`, `field`, `folder`, `offset`, `limit`, `since`, `until`, `from` | Local cards with BM25 score and body or saved attachment snippet, sorted by score descending then key. Exact total, offset and optional nextOffset. Query is at most 1,000 characters and may be omitted or blank only with a date bound or `from`. `from` must be one complete address. Offset defaults to 0; limit to 20, capped at 100. Unknown field/folder is an error. No index means zero hits. |
 | `summarizeSenders` | Required `connection`; optional `groupBy`, `query`, `field`, `folder`, `since`, `until`, `offset`, `limit`, `from` | Totals for the complete match set (messages, withoutSender, undated, earliest, latest) and a page of sender rows sorted by messages descending, then sender. `groupBy` is `address` (default) or `domain`. Exact total of rows, offset and optional nextOffset. Query is at most 1,000 characters and may be omitted without a date bound. Offset defaults to 0; limit to 50, capped at 200. Unknown groupBy, field or folder, or a `from` that is not one complete address, is an error. No index means zero counts. |
 
@@ -56,53 +56,21 @@ to UTC instants in responses. `since` is inclusive and `until` exclusive: Octobe
 uses `since=2026-10-26`, `until=2026-10-28`. Either may be omitted; together they must be
 ordered. Undated messages match only without bounds. Date-only search uses all folders unless
 one is specified, sorts by descending date then key, returns score 0 and no snippet or attachment
-attribution, and reads no MIME or sidecars. Text queries retain scoring and snippets. Folder and
+attribution. Text queries retain scoring and snippets. Folder and
 field are validated in both modes, and a stop-word-only query remains a text query with zero hits.
-Both readers reject old schemas; the existing schema and index remain unchanged.
+Readers reject old schemas until the index is rebuilt.
 
 Offsets must be nonnegative and sizes positive; invalid values raise `IllegalArgumentException`.
-Offsets at or beyond the end yield an empty page/chunk with no nextOffset. Body and attachment text offsets
-and lengths count Java string characters (UTF-16 code units). Missing body.md means absent body
-and zero bodyLength. Header parsing failure leaves headers absent but still returns metadata and
-saved body. Attachment paths are absent for missing files. `AttachmentRef.textPath` points to `<file>.md`
-when it exists. `getAttachment` returns `key`, `file`, original `name`, `contentType`, decoded
-`size`, `path`, `textPath`, `text`, `offset`, `nextOffset`, `textLength`. Without Markdown,
-`text` and `textPath` are absent, textLength is zero and nextOffset is absent. Null fields are
-omitted from JSON.
+List offsets beyond the end yield an empty page. The two text reads open one committed index
+snapshot. `entry` reads the MESSAGE catalog. `passage` looks up exactly one CHUNK by owner,
+source, file and ordinal. Zero chunks allow only ordinal zero and return no text. Invalid
+ordinals are rejected. The result carries `body` or `text`, `chunk`, `totalChunks`, optional
+`breadcrumb` and nullable `nextChunk`. See [search](search.md#results-and-snippets).
 
-`getMessage` includes files inside saved EML, ZIP, MSG and TNEF containers after the MIME
-attachments, expanded breadth first with one flat numbering. `AttachmentRef.parent` is the
-containing attachment's exact stored `file`, absent for the message's own attachments. It is
-a lookup filename and remains unchanged by secret filtering. `getAttachment` accepts the
-entries' `file` values directly. The list is rebuilt without writes; before `mail-reprocess`,
-entries may be listed without `path` or `textPath`. Missing containers yield no entries.
-The `parent` contract is unchanged for MSG/TNEF children, including derived standalone embedded
-MSG files. Finish offline reprocessing of a connection before attachment lookup/search after
-this upgrade: new containers can renumber later extracted files. `mail-reindex` alone is
-insufficient to create children/Markdown; original MIME is preserved.
-
-With secret filtering enabled, full body/attachment text is filtered in memory before slicing;
-offsets and lengths refer to the filtered view. Headers, display names, descriptions, status text
-and folder paths are also filtered. Local file paths and attachment `file` values remain original.
-
-Attachment text is available for DOCX, ODT, RTF, EPUB, HTML/HTM, CSV, PDF, DOC, XLS, PPT, XLSX, PPTX, EML, MSG, TNEF and plain
-text up to 20 MiB of decoded bytes, except XLSX up to 5 MiB inclusive, when conversion yields
-nonblank text. The exception also applies inside containers; binary XLS retains 20 MiB.
-Conversion is best effort: compressed XLSX size does not bound eager POI memory usage,
-and smaller spreadsheets can still be expensive. It does not guarantee prevention of all
-out-of-memory failures. `path` is the original
-attachment file and `textPath` is its UTF-8 Markdown; the tool never converts on demand.
-Unsupported, oversized or failed attachments retain their original files. See `docs/mime-agent.md`.
-Use offline `mail-reprocess <connection>` to create Markdown for messages already on disk,
-with no sync running.
-Existing XLSX sidecars remain readable and searchable until optional user-run reprocessing
-removes old sidecars and indexed attachment text for XLSX over 5 MiB. Reads and `mail-reindex`
-of converted messages retain saved text. No index schema change is needed.
-Binary DOC/XLS/PPT support targets Office 97-2003 and also applies to files inside containers.
-It uses the same saved-text lookup and snippet attribution; legacy text is never converted
-on demand. Encrypted or malformed documents retain their file without Markdown.
-One reprocessing pass creates both container children and legacy Office text; `mail-reindex`
-alone cannot create that text. Pending real-data checks are tracked in plan.md section 2.
+`AttachmentRef` preserves expanded MIME order, `parent`, inline status and exact `file`.
+Original paths are checked for availability. Reading requires no MIME parsing or conversion.
+For conversion limits see [MIME](mime-agent.md#attachment-text). Output filtering runs per
+chunk and separately on display fields. A split secret can escape detection.
 
 Every message response includes an absolute `localPath` to its directory. An agent with local
 file access may read those files directly. All reading tools use local data only, without
@@ -121,8 +89,7 @@ Boolean `read` and `flagged`. True and false are JSON booleans; unknown is omitt
 They describe the latest successful remote observation, not live state. `flagged` means the
 user flag/star, not sender importance or Gmail Important. Booleans bypass SecretRedactor.
 
-`getMessage` reads flags from metadata even without readable MIME; list, text/date-only search
-and thread cards read the committed schema-5 index. Existing date bounds, conversation links,
+Message reads, lists, search and thread cards read flags from the committed MESSAGE. Existing date bounds, conversation links,
 sorting and pagination are unchanged. Opening the writer rebuilds old schemas offline, or the
 user runs `mail-reindex <connection>`; old metadata remains unknown until a requested sync.
 Every sync refreshes flags on known mail from the folder changes (IMAP FLAGS in the UID listing,
@@ -140,7 +107,7 @@ the latest observation, omitted when unknown or when the provider has none, empt
 empty. Gmail labels and non-Gmail IMAP keywords (`docs/imap-source-agent.md`), plus Outlook
 categories (`docs/ews-source-agent.md`), fill this provider-neutral field without changing the response or
 `label` search contract. Labels are text and pass through `SecretRedactor.texts`, like folder paths.
-`getMessage` reads them from metadata; list, search and thread cards from the stored `labels` index field.
+All four read labels from the committed MESSAGE.
 The `field` description of `search` lists `label`; it is part of `any`. The provider `stableId`
 is used only for synchronization and is never returned.
 
@@ -210,33 +177,16 @@ limit and nextOffset count groups. Small stored identity fields are read for all
 full cards and snippets only for the returned page. Grouping uses existing stored identity fields
 without an additional schema change. Stored messages, listMessages and listFolders counts remain unchanged.
 
-Snippets use Markdown `**matches**` and `… ` between passages, at most one passage per hit.
-For `any`, a real body highlight wins; otherwise the first attachment with a highlightable query
-clause supplies the passage. `attachmentText` selects attachments first, even when the body
-contains the same words. Other field groups retain body snippet/context behavior.
-`snippetAttachmentFile` is the exact `AttachmentInfo.file()` without the sidecar suffix, usable
-directly as `getAttachment(connection, key, file, ...)`. `snippetAttachmentName` is the original
-display name, falling back to `file` when null/blank, with optional secret filtering. The lookup
-filename is unchanged. Both fields are optional and omitted for body or absent snippets.
-
-Only eligible returned page hits read local `message.eml` once with `MimeReader.read(eml, null)`,
-expand saved containers, then read UTF-8 `attachments/<file>.md` one at a time in expanded list
-order. The first matching attachment supplies the snippet. No conversion or writes occur.
-An original `.md` attachment uses its `.md.md` sidecar. A missing binary does not block a sidecar.
-Missing/broken MIME or missing, unreadable, malformed UTF-8 or blank sidecars retain the hit and
-fall back to body context (null without a body) when no later usable match exists.
-
-`UnifiedHighlighter` reanalyzes the complete selected text, including English-field matches and
-occurrences beyond 10,000 characters. Selection uses raw text regardless of the redaction flag;
-with filtering enabled, the complete selected text is filtered before passage selection and
-highlighting. If the match is removed, safe leading context retains the attachment identity;
-blank transformed text has no snippet or attachment fields. Raw matches, scores, totals and
-pagination stay unchanged. The query echo is filtered too. Snippets use the current index fields
-and existing saved Markdown without reprocessing.
+Search and sender summaries share the same owner winners and copy groups. BM25 scores
+are compared within each owner before grouping. Only returned passage hits are rendered.
+`snippetChunk` identifies the source ordinal and `breadcrumb` gives optional heading context.
+`snippetAttachmentFile` is the exact lookup identifier and `snippetAttachmentName` is the
+filtered display name. Metadata-only hits omit passage fields. The highlighter marks matches
+with `**` after optional filtering of that complete chunk. See [storage](storage-agent.md#sync-status-and-tool-readers).
 
 | Field group | Index fields |
 |---|---|
-| `any` (default) | All fields below |
+| `any` (default) | All fields below plus `breadcrumb` and `breadcrumb_en`, within one document |
 | `subject` | `subject`, `subject_en` |
 | `body` | `body`, `body_en` |
 | `from` | `fromAddress`, `fromName` |
@@ -260,7 +210,7 @@ Parameter descriptions own query syntax, field selection, folder keys, paginatio
 They explicitly rule out query prefixes such as `from:`, illustrate an exact address lookup,
 distinguish it from `any` content matches, and identify dates as MIME-header dates. The result
 guidance maps the connection, hit key and `snippetAttachmentFile` to `getMessage`/`getAttachment`,
-notes that snippets can show partial matches or body context, and explains that matching copies
+uses `snippetChunk` to open a passage and explains that matching copies
 are grouped before counting and paging.
 An old schema raises `IllegalStateException` with:
 `The index was built by an older version; run 'mail-reindex <connection>' in a terminal or start a sync to rebuild it`.
@@ -306,8 +256,8 @@ English fields keep their original behavior.
 messages, earliest, latest and `folders` as `{folder, count, earliest, latest}`, sorted by count
 descending, then key.
 `MailIndexReader.senders` applies the query, folder, date and `from` filters of search, then groups copies
-by the identity rule in Search above, reading only `COPY_FIELDS` of every match; it reads no bodies,
-MIME or sidecars and adds no index field. Messages count groups; folder counts count every member,
+by the identity rule in Search above, reading coordinates and stored identity fields; it reads no bodies,
+MIME or attachment text. Messages count groups; folder counts count every member,
 so their sum can exceed messages. Copies share a stored `from` by that rule, so a group has one sender.
 
 The address is parsed from the stored display `from`: `Name <address>` or a bare address, lowercased.
@@ -316,8 +266,8 @@ and appear in no row. The domain is the text after the last `@`. Query, word-for
 equal those of search; without a query the word forms file is not loaded. Sender and query echo pass
 through `SecretRedactor`; grouping and counts use raw values.
 
-`from` in `search` and `summarizeSenders` is a FILTER term on the lowercased `fromAddress` field, so
-it does not affect scores or snippets and needs no schema change. It restricts to messages with that
+`from` in `search` and `summarizeSenders` filters on the lowercased `fromAddress` (MESSAGE)
+or `chunkSender` (CHUNK) before scoring. It restricts results to messages with that
 address among their senders; its value is echoed, redacted. With `search` and no query, `from` lists
 cards as date-only search does.
 

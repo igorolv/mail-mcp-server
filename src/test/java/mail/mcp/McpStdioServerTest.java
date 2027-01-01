@@ -108,6 +108,18 @@ class McpStdioServerTest {
             List<String> toolNames = new ArrayList<>();
             tools.at("/result/tools").forEach(tool -> toolNames.add(tool.get("name").asString()));
             assertThat(toolNames).hasSize(10).containsExactlyInAnyOrder("listConnections", "sync", "syncStatus", "listFolders", "listMessages", "getMessage", "search", "summarizeSenders", "getAttachment", "getThread");
+            for (var tool : tools.at("/result/tools")) {
+                String name = tool.path("name").asString();
+                if (name.equals("getMessage") || name.equals("getAttachment")) {
+                    assertThat(tool.at("/inputSchema/properties").toString()).contains("chunk").doesNotContain("offset", "maxChars");
+                    assertThat(tool.at("/inputSchema/required").toString()).doesNotContain("chunk");
+                    assertThat(tool.path("outputSchema").toString()).contains("chunk", "totalChunks", "breadcrumb", "nextChunk")
+                            .doesNotContain("nextOffset", "textLength", "bodyLength", "textPath");
+                } else if (name.equals("search")) {
+                    assertThat(tool.at("/inputSchema/properties").toString()).contains("offset", "limit");
+                    assertThat(tool.path("outputSchema").toString()).contains("snippetChunk", "breadcrumb", "nextOffset");
+                }
+            }
             JsonNode threadTool = java.util.stream.StreamSupport.stream(tools.at("/result/tools").spliterator(), false)
                     .filter(tool -> tool.path("name").asString().equals("getThread")).findFirst().orElseThrow();
             assertThat(threadTool.at("/inputSchema/required").toString()).contains("connection", "key").doesNotContain("offset", "limit");
@@ -219,9 +231,9 @@ class McpStdioServerTest {
             var threadResponse = JSON.readTree(stdout.getLast());
             assertThat(JSON.readTree(threadResponse.at("/result/content/0/text").asString())).isEqualTo(thread);
             JsonNode message = call(requests, io, replies, stderr, stdout, 6, "getMessage",
-                    "{\"connection\":\"local\",\"key\":\"" + key + "\",\"maxChars\":10}");
-            assertThat(message.get("body").asString()).hasSize(10);
-            assertThat(message.get("nextOffset").asInt()).isEqualTo(10);
+                    "{\"connection\":\"local\",\"key\":\"" + key + "\",\"chunk\":0}");
+            assertThat(message.get("body").asString()).isNotBlank();
+            assertThat(message.path("totalChunks").asInt()).isOne();
             assertThat(Path.of(message.get("localPath").asString())).isDirectory();
             JsonNode status = call(requests, io, replies, stderr, stdout, 7, "syncStatus",
                     "{\"connection\":\"local\"}");
@@ -256,12 +268,11 @@ class McpStdioServerTest {
 
             String attachmentFile = message.at("/attachments/0/file").asString();
             JsonNode attachment = call(requests, io, replies, stderr, stdout, 10, "getAttachment",
-                    "{\"connection\":\"local\",\"key\":\"" + key + "\",\"file\":\"" + attachmentFile + "\",\"maxChars\":10}");
+                    "{\"connection\":\"local\",\"key\":\"" + key + "\",\"file\":\"" + attachmentFile + "\",\"chunk\":0}");
             assertThat(attachment.get("file").asString()).isEqualTo(attachmentFile);
             assertThat(Path.of(attachment.get("path").asString())).isRegularFile();
-            assertThat(attachment.get("text").asString()).isEqualTo("Synthetic ");
-            assertThat(attachment.get("nextOffset").asInt()).isEqualTo(10);
-            assertThat(Path.of(attachment.get("textPath").asString())).isRegularFile();
+            assertThat(attachment.get("text").asString()).startsWith("Synthetic ");
+            assertThat(attachment.path("totalChunks").asInt()).isOne();
 
             JsonNode fullMessage = call(requests, io, replies, stderr, stdout, 11, "getMessage",
                     "{\"connection\":\"local\",\"key\":\"" + key + "\"}");
@@ -300,9 +311,8 @@ class McpStdioServerTest {
                 assertThat(fullMessage.path("body").asString()).contains(BODY_SECRET);
                 assertThat(fullAttachment.path("text").asString()).contains(BODY_SECRET);
             }
-            assertThat(Files.readString(Path.of(fullMessage.path("localPath").asString()).resolve("body.md")))
-                    .contains(BODY_SECRET);
-            assertThat(Files.readString(Path.of(fullAttachment.path("textPath").asString()))).contains(BODY_SECRET);
+            assertThat(Path.of(fullMessage.path("localPath").asString()).resolve("body.md")).doesNotExist();
+            assertThat(fullAttachment.has("textPath")).isFalse();
 
             var copyKeys = java.util.stream.IntStream.range(1, 4)
                     .mapToObj(i -> new java.util.UUID(0, i).toString()).toList();
@@ -311,7 +321,7 @@ class McpStdioServerTest {
                                 Instant.now(), MessageState.CONVERTED, null),
                         new mail.mcp.model.MailMessage("Copies", List.of(new mail.mcp.model.Address(null, "user@example.com")),
                                 null, null, Instant.parse("2026-10-26T00:00:00Z"), "<copies@example.com>", null, null, null),
-                        "Copyneedle", null);
+                        mail.mcp.convert.MarkdownChunker.split(null, "Copyneedle"));
             }
             liveWriter.commit();
             var groupedSearch = call(requests, io, replies, stderr, stdout, 50, "search",
@@ -354,6 +364,10 @@ class McpStdioServerTest {
         listConnectionsWorksOverStdioAndStdoutIsPureJsonRpc(false, dir);
     }
 
+    @org.junit.jupiter.api.Test void exposesOnlyChunkTextNavigation(@TempDir Path dir) throws Exception {
+        listConnectionsWorksOverStdioAndStdoutIsPureJsonRpc(false, dir);
+    }
+
     private static void prepareLocalData(Path dir) throws Exception {
         var store = new MessageStore(dir, new JsonConfig().mailMcpObjectMapper());
         store.saveFolders(List.of(new LocalFolder("f1", "INBOX", "INBOX", "7")));
@@ -366,17 +380,10 @@ class McpStdioServerTest {
                 store.writeMeta(meta);
                 var processed = new MessageProcessor(store, new Pandoc("unused")).process(meta);
                 var attachment = processed.message().attachments().getFirst();
-                Files.writeString(store.messageDir(key).resolve(MessageStore.ATTACHMENTS_DIR)
-                        .resolve(attachment.file() + ".md"), "Synthetic attachment Markdown\nPassword: " + BODY_SECRET);
-                String body = processed.body() + "\nPassword: " + BODY_SECRET;
-                Files.writeString(store.messageDir(key).resolve(MessageStore.BODY_FILE), body);
-                var savedTexts = new ArrayList<String>();
-                for (var savedAttachment : processed.message().attachments()) {
-                    var sidecar = store.messageDir(key).resolve(MessageStore.ATTACHMENTS_DIR)
-                            .resolve(savedAttachment.file() + ".md");
-                    if (Files.exists(sidecar)) { savedTexts.add(Files.readString(sidecar)); }
-                }
-                index.put(processed.meta(), processed.message(), body, String.join("\n\n", savedTexts));
+                var chunks = new ArrayList<mail.mcp.model.MailChunk>();
+                chunks.add(new mail.mcp.model.MailChunk(null, 0, null, processed.chunks().getFirst().text() + "\nPassword: " + BODY_SECRET));
+                chunks.add(new mail.mcp.model.MailChunk(attachment.file(), 0, null, "Synthetic attachment Markdown\nPassword: " + BODY_SECRET));
+                index.put(processed.meta(), processed.message(), chunks);
             }
             index.commit();
         }

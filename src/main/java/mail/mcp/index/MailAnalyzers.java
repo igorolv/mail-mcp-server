@@ -74,7 +74,7 @@ public final class MailAnalyzers {
             }
         };
         return new PerFieldAnalyzerWrapper(russian, Map.of(
-                "subject_en", english, "body_en", english, "attachmentText_en", english,
+                "breadcrumb_en", english, "subject_en", english, "body_en", english, "attachmentText_en", english,
                 "fromAddress", exact, "toAddress", exact, "ccAddress", exact,
                 "attachmentFile", exact, "attachmentName", parts, "label", label));
     }

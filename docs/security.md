@@ -82,9 +82,8 @@ Keep tokens out of URLs, command lines and tracked configuration files.
 Everything is stored locally and **unfiltered** under the data directory
 (`%USERPROFILE%\.mail-mcp-server\<connection>\` by default):
 
-- every message as downloaded (`message.eml`), its metadata, body text and attachments;
-- the Markdown text of bodies and attachments;
-- the search index;
+- downloaded MIME (`message.eml`), its metadata and original attachment files,
+- the Lucene index, including body and attachment text in chunks,
 - logs in `<data-dir>\logs\`; passwords are never logged.
 
 Expect roughly the size of the mailbox plus its text. Messages deleted on the server are deleted
@@ -124,7 +123,9 @@ Limits:
 - It reduces accidental exposure of secrets in the model's context. It does not stop an agent
   from reading the unfiltered files through `localPath`, and it is not meant to.
 - Downloads, local files and the index keep the original content. Search still matches the
-  original text, but snippets show filtered text.
+  original text, but snippets show filtered text. Each chunk is filtered independently before
+  highlighting. A secret split across a chunk boundary can escape detection. Lookup filenames
+  and paths remain unchanged.
 - Detection is best effort: it can miss secrets (unlabeled short passwords, unusual formats,
   images) and can hide ordinary text next to a label.
 - Personal data (names, phone numbers, addresses) is not anonymized.

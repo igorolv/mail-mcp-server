@@ -114,14 +114,19 @@ public final class SyncRunner {
     static void restore(MessageStore store, MailIndex index, MessageProcessor processor, IntConsumer checked,
                         IntConsumer progress, boolean checkMetadata) {
         int count = 0;
-        for (String key : index.reconcile(store, checkMetadata, checked)) {
+        var changed = new HashSet<String>();
+        for (String key : index.reconcile(store, checkMetadata, checked, changed)) {
             var meta = store.readMeta(key).orElseThrow();
-            var processed = switch (meta.state()) {
-                case DOWNLOADED -> processor.process(meta);
-                case CONVERTED -> processor.load(meta);
-                case FAILED -> new Processed(meta, null, null, null);
-            };
-            index.put(processed.meta(), processed.message(), processed.body(), processed.attachmentText());
+            if (changed.contains(key)) {
+                index.updateMetadata(meta);
+            } else {
+                var processed = switch (meta.state()) {
+                    case DOWNLOADED -> processor.process(meta);
+                    case CONVERTED -> processor.load(meta);
+                    case FAILED -> new Processed(meta, null, List.of());
+                };
+                index.put(processed.meta(), processed.message(), processed.chunks());
+            }
             count++;
             if (count % 100 == 0) { index.commit(); }
             progress.accept(count);
@@ -217,7 +222,7 @@ public final class SyncRunner {
                     var meta = identity(old, plan.folder(), entry.getKey(), entry.getValue());
                     store.writeMeta(meta);
                     checkpoint.accept("metadataReassigned");
-                    put(processor.load(meta));
+                    index.updateMetadata(meta);
                 }
             }
             // Retained entries are refreshed only after the pre-run snapshot has been matched. Their flags
@@ -236,7 +241,7 @@ public final class SyncRunner {
                             || !java.util.Objects.equals(old.flagged(), meta.flagged())
                             || !java.util.Objects.equals(old.labels(), meta.labels())
                             || !java.util.Objects.equals(old.stableId(), meta.stableId())) {
-                        put(meta.state() == MessageState.CONVERTED ? processor.load(meta) : new Processed(meta, null, null, null));
+                        index.updateMetadata(meta);
                     }
                 }
             }
@@ -298,7 +303,7 @@ public final class SyncRunner {
                 store.writeMeta(meta);
                 var processed = meta.state() == MessageState.DOWNLOADED
                         ? retrying("converting a message", () -> processor.process(meta))
-                        : new Processed(meta, null, null, null);
+                        : new Processed(meta, null, List.of());
                 put(processed);
                 currentRefs.put(ref, key);
                 if (processed.meta().state() == MessageState.CONVERTED) { downloaded++; }
@@ -451,7 +456,7 @@ public final class SyncRunner {
     }
 
     private void put(Processed processed) {
-        index.put(processed.meta(), processed.message(), processed.body(), processed.attachmentText());
+        index.put(processed.meta(), processed.message(), processed.chunks());
     }
 
     /** Runs one local step of a message again after a storage failure; the step is idempotent. */

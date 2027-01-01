@@ -1,8 +1,44 @@
 # docs/storage-agent.md — message directories and the derived catalog
 
-Message directories, the derived Lucene index (schema 5), synchronization, MIME/body
+Message directories, the derived Lucene index (schema 6), synchronization, MIME/body
 processing, search and attachment text. Principles and data flow: `docs/plan.md` 3.1–3.2.
 `MessageStore` and `MailIndex` take one connection directory; neither contacts a mailbox.
+
+<a id="planned-chunk-index"></a>
+## Chunk index
+
+The lexical and reading part of [Д42](decisions.md#2-current-decisions) uses BM25.
+
+Keep the existing sync session, writer, batch commits and cursor order. For each download,
+save the original and sync metadata, decode attachments, convert text in memory, split
+each source independently and index the result before continuing. The message directory
+retains `message.eml`, the existing `meta.json` and original files in `attachments/`.
+Reindexing repeats local conversion from originals. Generated Markdown and JSONL files
+are unnecessary. A user-supplied Markdown attachment remains an original.
+
+One connection has one Lucene index. For a short body and a DOCX split into 15 pieces,
+the index contains one MESSAGE and 16 CHUNK documents.
+
+| Document | Data and use |
+|---|---|
+| MESSAGE | Catalog key, sync observations, headers, thread links, descriptors and source counts. Metadata queries include messages without text. |
+| CHUNK | Owner key, body or attachment, exact stored filename if applicable, source-local ordinal, heading path, stored text and searchable context. Sender address, date and numeric folder key support direct filters. |
+
+Use the local key for ownership. A move changes the MESSAGE and the chunks' numeric
+folder DocValues together before commit. No conversion is needed.
+Flags and labels change only MESSAGE. A full replacement or deletion covers both types.
+
+Search ranks chunks, collapses them by message and groups matching copies before
+paging. A hit can identify a stored chunk for the reading tools. Original paths remain
+available. Filter output independently for each chunk before rendering a snippet.
+
+### Future vector work (IT-35)
+
+When vectors are enabled, a failed message still has all its stored and BM25-indexed
+chunks. Mark only its MESSAGE with `vectorPending=true`. The next requested sync retries
+from the stored chunks, even with no remote changes. Preserve that marker on metadata
+updates and clear it together with successful vector publication. Model initialization
+failure stops indexing. A full rebuild uses the configured model and the originals.
 
 ## Disk layout
 
@@ -15,9 +51,7 @@ Under `ConnectionDefinition.connectionDir()`:
   messages/<k2>/<key>/
     message.eml
     meta.json
-    body.md
     attachments/<n>__<sanitized name>
-    attachments/<n>__<sanitized name>.md
   index/
 ```
 
@@ -43,13 +77,10 @@ message directory names under the matching prefix; unrelated names and files are
 
 States are `downloaded`, `converted` and `failed`. A failed download has size 0, no SHA-256 and
 an `error` explaining the failure; it may have no `message.eml`. Null properties are omitted
-by the configured Jackson 3 mapper and read back as null. A converted message has its selected
-body in UTF-8 `body.md` (absent when there is no body) and decoded attachment files under
-`attachments/` (absent when there are none). A conversion failure keeps the original MIME,
-size and SHA-256, with `state=failed` and a fixed error. Supported attachments up to 20 MiB of
-decoded bytes, except XLSX up to 5 MiB inclusive, can also have UTF-8
-`<file>.md`; absent or failed attachment
-text never changes metadata or the converted message state.
+by the configured Jackson 3 mapper and read back as null. Converted messages retain decoded
+files under `attachments/`. Body and attachment text live only in the derived index. Old generated
+text files are ignored. Conversion failures retain original MIME, size and SHA-256 with
+`state=failed` and a fixed error. Missing attachment text does not change message state.
 See `docs/mime-agent.md` for parsing, naming and pandoc rules.
 
 Two provider-neutral fields come from the source when it has them. `stableId` is the provider's
@@ -65,10 +96,6 @@ The XLSX exception uses the resolved format and actual file size, including insi
 binary XLS retains 20 MiB. Conversion is best effort: compressed XLSX size does not bound
 eager POI memory usage, and smaller spreadsheets can still be expensive. The threshold reduces
 risk without guaranteeing prevention of out-of-memory failures.
-Existing XLSX sidecars/text remain readable and searchable until optional user-run
-`mail-reprocess <connection>` replaces output and index entries, removing old sidecars and
-indexed attachment text for XLSX over 5 MiB. Reads and `mail-reindex` of converted messages
-retain saved text; MIME and original attachments are preserved, with no index schema change.
 
 `MessageMeta.fingerprint` is nullable and old JSON reads it as null; the old Java constructor
 also defaults it to null. `MessageFingerprint(messageId, size, sentAt, from, subject)` holds
@@ -79,23 +106,14 @@ ID/address outer whitespace is stripped; comparison preserves case and the exact
 Processing, reprocessing and reindexing preserve the fingerprint. Its Message-ID is indexed as
 `fingerprintId` for candidate lookup; full fingerprints stay in metadata. Flags have separate
 stored fields.
-Binary DOC/XLS/PPT (Office 97-2003) use the same `<file>.md` sidecars and index fields,
-including documents inside containers. No disk/API/schema change is required. Existing
-files need offline `mail-reprocess`, not merely `mail-reindex`, to create the newly supported
-Markdown; one pass covers containers and legacy Office text (pending real-data checks: plan.md
-section 2).
 
 Files inside EML, ZIP, MSG and TNEF containers share the same flat `attachments/` directory
 and numbering as MIME attachments. Their `AttachmentInfo.parent` points to the containing
-attachment's stored filename. The expanded list is derived from saved containers during
-processing and every read; there is no new JSON file or `meta.json` field. Existing messages
-need offline `mail-reprocess <connection>` to save extracted files and Markdown and update
-their indexed text. Until then, readers may list entries without paths or text paths.
-Index fields come from the expanded attachment list and saved Markdown; container support uses
-the current schema without extra container fields.
+attachment's stored filename. Processing and rebuilding derive the expanded list from saved
+containers. Reads use the indexed descriptors. Reprocessing can re-extract missing files.
 MSG/TNEF expansion can renumber later extracted files in a mixed list. Finish reprocessing a
 connection before attachment lookup/search with this version; extracted filenames are not
-stable across the upgrade. `mail-reindex` alone does not create children or their Markdown.
+stable across the upgrade. `mail-reindex` alone does not create child files.
 Original MIME/container bytes are preserved; embedded MAPI directories gain derived standalone
 `.msg` files with adapted property headers and the root named-property mapping.
 
@@ -151,9 +169,8 @@ Only added refs receive a metadata snapshot, in protocol batches of at most 100 
 MIME/body downloads (Д29). Known messages keep their saved fingerprints: a flag-only observation
 carries none and never clears one. Reuse atomically
 rewrites the folder key/path, remote ref, fingerprint and observed destination flags, labels and
-`stableId`, then rebuilds that index document
-with `MessageProcessor.load`. UUID, physical directory, state/error, MIME size/SHA-256/time,
-body, attachments and sidecars stay unchanged. Equal metadata can conceal different bytes:
+`stableId`, then calls `MailIndex.updateMetadata`. UUID, physical directory, state/error,
+MIME size/SHA-256/time, text and attachments stay unchanged. Equal metadata can conceal different bytes:
 this heuristic does not verify remote byte identity; SHA-256 describes the saved original only.
 
 Nullable `MessageMeta.read` and `flagged` store the latest successful observations.
@@ -165,14 +182,13 @@ Every flag observation (from the folder changes for known refs, from metadata fo
 refreshes each known field independently: missing/unsupported data retains
 the old value, explicit false clears it. Added messages receive observed flags even when download
 fails. Retained entries rewrite metadata atomically only when it changes; changed flags rebuild
-that index document from saved content without download, conversion or content writes.
+the MESSAGE from its stored catalog without download, conversion or content writes.
 State, error, download time, SHA-256, body and attachments remain unchanged. Unchanged flags
 cause no metadata/document rewrites. Flags are excluded from move fingerprints; reused moves
 take observed destination flags. UIDVALIDITY resets use only fresh metadata.
 Flag-only updates and moves add no downloaded/failed/removed count; rescan reporting is unchanged.
 
-Schema 4 added stored string flag fields; schema 5 adds `stableId`, `labels` and `label`. Either
-change automatically rebuilds older indexes from disk through the existing restore path. Old metadata restores unknown flags; an offline reindex
+Old metadata restores unknown flags. An offline reindex
 cannot observe remote state. Reconciliation repairs a flag, label or `stableId` mismatch after
 metadata was saved before an interrupted index write, just as for folder/ref mismatches. Labels
 follow the flag rules: a changed label list rewrites metadata and the document without download,
@@ -183,9 +199,9 @@ empty list clears saved labels; a null observation preserves them.
 
 `SyncRunner` creates the message directory, asks `MailSource` to download `message.eml`, then
 writes `meta.json` with `state=downloaded`, size, SHA-256 and download time. `MessageProcessor`
-removes output from any earlier attempt, saves decoded attachments and `body.md`, then writes
-metadata with `state=converted` or `failed`. The runner calls `MailIndex.put` with the resulting
-metadata, headers, body Markdown and joined attachment text (null text/headers on failure).
+replaces extracted attachments, converts and splits in memory, then writes metadata with
+`state=converted` or `failed`. The runner calls `MailIndex.put` with metadata, headers
+and ordered chunks before continuing. Failures supply null headers and an empty chunk list.
 `MessageStore` never writes MIME.
 Without metadata, the directory is incomplete.
 Metadata writes require an existing message directory; saving folders creates the connection
@@ -217,9 +233,8 @@ pending entries, including a partial batch with completed metadata.
 and conversion failures. Reused moves count as neither downloaded, failed nor removed; zero
 downloads can include recognized moves. Conversion failures are not automatically retried. The offline
 `mail-reprocess` command processes every message with metadata and MIME, replacing output and
-index fields, including creating attachment `.md` files for messages already on disk; entries
-without MIME remain unchanged on disk. Reprocessing also retains failed metadata-only catalog
-entries when a word-rules change recreates the index, without increasing its counters.
+indexed chunks. Entries without MIME remain unchanged on disk. Failed metadata-only entries
+are retained in the index without increasing processing counters.
 
 Metadata, folders and sync status JSON files are written to a temporary file in the target
 directory, then moved with `ATOMIC_MOVE` and `REPLACE_EXISTING`. Temporary files are cleaned up
@@ -239,8 +254,10 @@ after rule edits. Reader tools never rebuild an index.
 `MailIndex.openWriter` creates `index/` and opens an `IndexWriter` on `FSDirectory`, using
 `MailAnalyzers.analyzer(forms)`. Missing/empty forms use the unchanged shared analyzer.
 Lucene core, analysis-common, queryparser and highlighter use 10.5.2.
-Fields come from metadata,
-parsed MIME headers/attachment descriptions and saved Markdown:
+The exact `owner` term spans both types. `type` selects MESSAGE or CHUNK. Only MESSAGE has
+the exact `key` update term. Its stored `catalog` contains structured `MailMessage` headers,
+ordered attachment descriptors and counts keyed by exact file (empty string for the body,
+absent count means zero). The remaining MESSAGE fields are listed below.
 
 | Field | Value | Type |
 |---|---|---|
@@ -255,9 +272,8 @@ parsed MIME headers/attachment descriptions and saved Markdown:
 | `label` | One label per value, whole words lowercased without stemming or word forms | `TextField`, not stored |
 | `error` | Failure explanation, only when non-null | `StoredField` |
 | `date` | Epoch milliseconds, absent when null | `LongPoint`, `StoredField`, `NumericDocValuesField` |
-| `subject`, `body` | Decoded subject and Markdown body, absent when null | `TextField`, stored |
-| `subject_en`, `body_en` | Same subject and body | `TextField`, not stored |
-| `attachmentText`, `attachmentText_en` | Saved attachment Markdown, in attachment order joined by a blank line | `TextField`, not stored |
+| `subject` | Decoded subject | `TextField`, stored |
+| `subject_en` | Same subject | `TextField`, not stored |
 | `from`, `to`, `cc` | Display addresses joined by `, ` as `Name <address>` or `address` | `StoredField` only |
 | `fromAddress`, `toAddress`, `ccAddress` | One complete address per value | `TextField`, not stored |
 | `fromName`, `toName`, `ccName` | One non-null display name per value | `TextField`, not stored |
@@ -272,9 +288,12 @@ The `_en` fields use `EnglishAnalyzer` with both English and Russian default sto
 Address fields and `attachmentFile` use `KeywordTokenizer` and `LowerCaseFilter`, preserving
 complete addresses and filenames. `attachmentName` uses `PatternTokenizer("[^\\p{L}\\p{N}]+", -1)`,
 `LowerCaseFilter` and Snowball's `RussianStemmer`, splitting underscores and punctuation.
-Attachment contents use the Russian default analyzer and English analyzer for `attachmentText_en`.
-They are indexed without being stored. Snippets can read individual saved Markdown sidecars
-after paging; index fields and schema remain unchanged, with no migration or reindexing needed.
+Each CHUNK stores one `body` or `attachmentText` value with an unstored English companion.
+Exact `owner`, `source`, optional `file` and `ordinal` terms locate it. Stored `position` preserves
+attachment order. Subject, optional breadcrumb (also stored) and the attachment's own filename
+are separate context fields. The filter-only `chunkSender` holds normalized sender terms. Date points are duplicated. The dedicated
+numeric DocValues-only `chunkFolder` holds the number in the local folder key. Both types use
+`keySort`. No aggregate text field is built.
 
 `WordForms` holds immutable normalized word→stem and source-line maps loaded from the optional
 user file. Its hash is lowercase SHA-256 over UTF-8 `<word>\t<stem>\n` lines sorted by word;
@@ -285,22 +304,27 @@ filtering, so user rules override stop words such as `человек`; unlisted 
 It preserves offsets and marks replacements as keywords;
 English and exact fields are unchanged. Query parsing and snippets use the reader's analyzer.
 
-Every commit, including closing the writer, carries user data `schema=5` (`MailIndex.SCHEMA`)
+Every commit, including closing the writer, carries user data `schema=6` (`MailIndex.SCHEMA`)
 and `wordForms=<hash>` for nonempty rules only. Without rules, the analyzer and commit data
 are unchanged. Opening an index with another/missing schema or a differing `wordForms` entry
 uses `OpenMode.CREATE`, rebuilding in place (both absent hashes count as equal).
 `openWriter(dir, true, forms)` always recreates it. Legacy writer/reader overloads use
-`WordForms.none()`. `wordFormsChanged()` reports whether an existing commit had a different
-rule hash; reprocessing uses it to retain metadata-only failures specifically on that rebuild.
+`WordForms.none()`.
 No second generation is kept.
 The next `SyncRunner.restore` reconciles every missing entry from disk before network access:
-converted entries load MIME headers and saved body/attachment Markdown, downloaded entries
-are processed,
+converted entries repeat local conversion without rewriting originals or metadata,
+downloaded entries are processed,
 and failed entries get metadata only. It commits every 100 restored entries and at the end.
 `mail-reindex <connection>` runs this restoration offline with recreation forced; it checks
-pandoc before taking the writer lock because downloaded messages may need conversion.
+pandoc before taking the writer lock.
 
-`put` replaces by key; `delete` removes by key. `keys` and `folderRefs` open and close an NRT
+`put` atomically replaces all documents by owner via `updateDocuments`. Deletion uses the
+same owner term. Metadata changes rebuild only MESSAGE from the stored catalog. A move
+updates `chunkFolder` by owner before replacing MESSAGE in the same commit. An interruption
+between the writes leaves a stale MESSAGE that full reconciliation can detect and repair.
+Same-key path changes, flags and labels leave chunks alone.
+
+`keys` and `folderRefs` open and close an NRT
 reader of the writer, so pending changes are visible before commit. Folder lookup uses the
 `folderKey + "/"` prefix: `f1` excludes `f10`, and `/` inside a server ref is preserved.
 
@@ -319,12 +343,10 @@ A sync run reads meta.json only of messages it removes, moves or changes: flags 
 messages are compared with the stored index fields (`folderObservations`, returning
 `IndexedObservation` records), and move uniqueness looks up documents by `stableId`
 (`keysByStableId`) or by Message-ID (`keysByMessageId`: the parsed header field `messageId` or the unstored
-`fingerprintId` from the saved fingerprint; documents written before Д30 have only the former,
-and no schema change or rebuild is needed). It does not index or
-commit them itself. `SyncRunner` processes downloaded entries, loads converted entries using
-MIME headers, saved `body.md` and attachment Markdown without writes, and indexes failed
-entries with null headers, body and attachment text. Matching index identities and flags are left alone;
-no full rebuild or reconversion is needed. This closes an interruption after metadata reassignment
+`fingerprintId` from the saved fingerprint). Reconciliation distinguishes metadata mismatches
+from missing MESSAGE keys so only missing entries require reconstruction from disk.
+Matching index identities and flags are left alone.
+This closes an interruption after metadata reassignment
 before its index write. Interruptions after index commit and before cursor save also resume
 with the same destination key and content, without repeating the MIME download. Failed
 messages with metadata remain valid without MIME. Deleting `index/` loses no source data:
@@ -362,31 +384,25 @@ opens one snapshot of the latest commit per call. It counts folder messages with
 on ref, and pages stored MessageCard fields by date descending (missing dates last), then key.
 New documents have sorted `keySort` doc values; documents without them still sort by date.
 The separate field preserves the `key` field's doc values type NONE.
-`current()` checks commit schema; search, listMessages and getThread reject old schemas until a rebuild.
+`current()` checks commit schema. Search, listMessages, getThread and text reads require a current index.
 Optional date bounds filter the existing MIME-header `date` LongPoint, with inclusive since and
 exclusive until; undated documents are excluded. Date-only search sorts by date descending then
-key with score 0 and no snippets. No schema change or reindex is needed.
-Search uses equal-weight field groups, required words and phrases through `SimpleQueryParser`,
-an optional folder ref prefix FILTER, exact counts and score descending/key ascending sorting.
-`SearchSnippets` uses in-memory `UnifiedHighlighter` with the parsed query without the folder or date
-filter. `any` prefers a real body highlight, then the first matching attachment; `attachmentText`
-selects attachments first. Other groups and overloads without a `MessageStore` keep body-only
-snippets. Only eligible page hits enumerate local MIME once without output and read saved UTF-8
-`attachments/<AttachmentInfo.file()>.md` in expanded list order, one text at a time. The list
-starts with MIME attachments and appends container entries breadth first. Missing/broken MIME
-or unusable sidecars keep the hit and body context fallback (null without a body). Original
-binaries are not needed for an existing sidecar; `.md` attachments use `.md.md` sidecars.
-The formatter uses `**` around matches and `… ` between passages, at most one passage. Body and
-attachment fields mask only their own `_en` field; phrase positions apply to each individual text.
-The highlighters see complete supplied text, including matches beyond character 10,000.
-An optional output transform filters the complete selected text before rendering. If it removes
-the match, safe context keeps the selected attachment identity; blank transformed text has no
-snippet/identity. The exact lookup filename and the separately filtered display name are optional
-search-hit fields. This changes no matches, scores, totals, pagination, files or index schema.
-See `docs/redaction-agent.md`; no reprocessing or migration is required for existing sidecars.
-The writer's NRT lookups remain separate; tools see only committed documents.
+key with score 0 and no snippets. Catalog operations use MESSAGE-only fields or the type term.
 
-`MailIndexReader.thread` scans live documents' stored key, ref, date, from, subject, messageId,
+`SimpleQueryParser` applies required terms and phrases within one document. Metadata fields
+and filter-only queries use MESSAGE. Body and attachment text fields use only CHUNK text.
+For `any`, a chunk can combine text or breadcrumb with context. Matches on subject or filename
+alone are represented by MESSAGE. Folder filtering combines the MESSAGE ref prefix with an
+exact numeric DocValues query for chunks. Sender and date filters also apply before ranking.
+
+Search and sender counts share one matching set. Keep the highest score per owner, breaking
+ties by text match, body before attachment, attachment order and ordinal. Group matching
+copies in score then key order before paging. Only returned hits load passage text.
+`SearchSnippets` uses in-memory `UnifiedHighlighter` with the parsed text query, masking the
+source's English field. It filters the whole selected chunk before highlighting. No read
+opens MIME, converts attachments or loads adjacent chunks.
+
+`MailIndexReader.thread` scans live MESSAGE documents' stored key, ref, date, from, subject, messageId,
 inReplyTo and references in that same snapshot. Local keys and header IDs are separate graph
 nodes: a key links to its own usable Message-ID and all usable reply/reference IDs. Matching is case-sensitive;
 surrounding whitespace is trimmed. IDs must be nonempty and angle-bracketed without whitespace
@@ -403,7 +419,7 @@ the rest appear under `copies` as key/folderKey pairs. Bodies, sizes, folders an
 not compared. Search applies the same grouping after query/folder/date filters, with the first
 member in its score/date order representing the group; only matching copies are included.
 Totals and pagination count groups. No stored copy is merged or deleted, and folder counts
-and listMessages still count every document. Only the returned page loads full stored card
+and listMessages still count every MESSAGE. Only the returned page loads full stored card
 fields, never bodies or attachment text/MIME for threads.
 The exact total is computed before paging. No writer lock, source or pandoc is needed; pages
-across calls can change during sync. No persisted thread data, schema change or reindex is needed.
+across calls can change during sync. Thread membership is computed on demand.

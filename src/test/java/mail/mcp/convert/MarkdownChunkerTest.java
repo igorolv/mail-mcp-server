@@ -1,0 +1,39 @@
+package mail.mcp.convert;
+
+import mail.mcp.model.MailChunk;
+import org.junit.jupiter.api.Test;
+
+import java.util.stream.Collectors;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class MarkdownChunkerTest {
+    @Test void keepsShortSourcesWhole() {
+        String text = "# Title\n## One\nA\n## Two\nB";
+        for (String source : new String[]{text, text + "x".repeat(16_000 - text.length())}) {
+            assertThat(MarkdownChunker.split(null, source)).containsExactly(new MailChunk(null, 0, null, source));
+        }
+        assertThat(MarkdownChunker.split(null, " \r\n ")).isEmpty();
+        assertThat(MarkdownChunker.split("a", null)).isEmpty();
+    }
+
+    @Test void splitsLongSourcesWithoutLosingText() {
+        String intro = "Intro\r\n";
+        String section = "## One\n### Deeper\n~~~~\n## Code\n~~~~\n";
+        String rows = "| alpha | beta |\r\n".repeat(2000);
+        String text = intro + "# Guide\n" + section + "## Table\n" + rows
+                + "## Last\n\n" + "x".repeat(15999) + "😀" + " word".repeat(5000);
+        var chunks = MarkdownChunker.split("a", text);
+        assertThat(chunks.stream().map(MailChunk::text).collect(Collectors.joining())).isEqualTo(text);
+        assertThat(chunks.getFirst().text()).isEqualTo(intro);
+        assertThat(chunks.get(2)).isEqualTo(new MailChunk("a", 2, "Guide › One", section));
+        for (int i = 0; i < chunks.size(); i++) {
+            var c = chunks.get(i);
+            assertThat(c.ordinal()).isEqualTo(i);
+            assertThat(c.text()).isNotEmpty().hasSizeLessThanOrEqualTo(16_000);
+            assertThat(Character.isLowSurrogate(c.text().charAt(0))).isFalse();
+            if ("Guide › Table".equals(c.breadcrumb())) { assertThat(c.text()).endsWith("|\r\n"); }
+        }
+        assertThat(MarkdownChunker.split(null, "a\n\nb\nc " + "x".repeat(16000)).getFirst().text()).isEqualTo("a\n\n");
+    }
+}

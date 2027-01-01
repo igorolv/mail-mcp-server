@@ -36,17 +36,19 @@ public record GetMessageResult(
         @Schema(description = "Chunk of the saved body as Markdown; [redacted:<kind>] marks a hidden secret. " +
                 "Absent when saved body text is unavailable; this does not prove the original body was empty.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         String body,
-        @Schema(description = "Character position of this chunk.", requiredMode = Schema.RequiredMode.REQUIRED)
-        int offset,
-        @Schema(description = "Pass as offset to get the next chunk; absent at the end.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
-        Integer nextOffset,
-        @Schema(description = "Length of the whole body in characters; 0 without a body.", requiredMode = Schema.RequiredMode.REQUIRED)
-        int bodyLength,
+        @Schema(description = "Zero-based source chunk.", requiredMode = Schema.RequiredMode.REQUIRED)
+        int chunk,
+        @Schema(description = "Number of indexed text chunks, zero if unavailable.", requiredMode = Schema.RequiredMode.REQUIRED)
+        int totalChunks,
+        @Schema(description = "Pass as chunk to continue, absent at the end.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+        Integer nextChunk,
+        @Schema(description = "Markdown heading path.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+        String breadcrumb,
         @Schema(description = "Attachments, including files unpacked from attached archives and messages. " +
-                "Empty when none are found or the saved MIME cannot be read. Pass an entry's file " +
+                "Empty when none are indexed. Pass an entry's file " +
                 "to getAttachment with this message's key and connection.", requiredMode = Schema.RequiredMode.REQUIRED)
         List<AttachmentRef> attachments,
-        @Schema(description = "Absolute message directory, readable directly: message.eml (original), body.md, attachments/.", requiredMode = Schema.RequiredMode.REQUIRED)
+        @Schema(description = "Absolute message directory, readable directly: message.eml and original attachments/.", requiredMode = Schema.RequiredMode.REQUIRED)
         String localPath,
         @Schema(description = "Read in the mailbox as of the last sync; absent when unknown.",
                 nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
