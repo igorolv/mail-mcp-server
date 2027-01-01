@@ -558,6 +558,29 @@ class SyncRunnerTest {
         assertThat(status.phase()).isEqualTo("downloading");
     }
 
+    @Test void preparingModelPhaseRunsBeforeCheckingLocalAndSignIn() throws Exception {
+        Path modelData = connectionDir.resolve("model-data-phase");
+        TestEmbeddings.install(modelData, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 4);
+        var backend = new TestEmbeddings.FakeBackend();
+        backend.dimension = 4;
+        source.putFolder("inbox", "INBOX", "7");
+        List<String> events = new ArrayList<>();
+        try (var embeddings = TestEmbeddings.create(TestEmbeddings.properties(modelData, TestEmbeddings.MODEL_ID),
+                (dir, spec, device, nativeCache) -> backend);
+             var index = MailIndex.openWriter(connectionDir, false, "test-v1")) {
+            new SyncRunner(store(), index, source, processor(), embeddings).run(new SyncListener() {
+                private String phase() { return store().readSyncStatus().orElseThrow().phase(); }
+                @Override public void preparingModel() {
+                    assertThat(source.foldersCalls).isZero();
+                    events.add(phase());
+                }
+                @Override public void checkingLocal(boolean full) { events.add(phase()); }
+                @Override public void signingIn() { events.add(phase()); }
+            });
+        }
+        assertThat(events).containsExactly("preparingModel", "checkingLocal", "signingIn");
+    }
+
     @Test void folderGoneDuringDownloadsIsSkippedAndTheNextRunRemovesItsMessages() {
         source.putFolder("inbox", "INBOX", "7", "1", "2", "3");
         source.putFolder("archive", "Archive", "9", "4");

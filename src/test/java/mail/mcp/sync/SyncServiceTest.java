@@ -11,6 +11,8 @@ import mail.mcp.connections.Secret;
 import mail.mcp.connections.SecretUnavailableException;
 import mail.mcp.convert.Pandoc;
 import mail.mcp.convert.PandocException;
+import mail.mcp.embedding.EmbeddingService;
+import mail.mcp.embedding.TestEmbeddings;
 import mail.mcp.index.MailIndex;
 import mail.mcp.source.Downloaded;
 import mail.mcp.source.FolderChanges;
@@ -44,6 +46,10 @@ class SyncServiceTest {
     private MessageStore store() { return new MessageStore(dir, new JsonConfig().mailMcpObjectMapper()); }
 
     private SyncService service(Supplier<MailSource> source, Supplier<Pandoc> pandoc) {
+        return service(source, pandoc, TestSettings.disabled());
+    }
+
+    private SyncService service(Supplier<MailSource> source, Supplier<Pandoc> pandoc, EmbeddingService embeddings) {
         Secret password = new Secret() {
             @Override public String value() { return "synthetic-test-value"; }
             @Override public void forget() { forgotten.incrementAndGet(); }
@@ -56,7 +62,7 @@ class SyncServiceTest {
             return source.get();
         }));
         return new SyncService(registry, () -> { located.incrementAndGet(); return pandoc.get(); },
-                new JsonConfig().mailMcpObjectMapper(), TestSettings.disabled(), TestSettings.INDEXING);
+                new JsonConfig().mailMcpObjectMapper(), embeddings, TestSettings.INDEXING);
     }
 
     private void awaitDone(SyncService service) throws Exception {
@@ -257,6 +263,63 @@ class SyncServiceTest {
                 assertThat(summaries(logs)).hasSize(1);
             } catch (Exception e) { throw new AssertionError(e); }
         });
+    }
+
+    @Test void startReturnsWhileEmbeddingModelPreparesInBackground() throws Exception {
+        Path modelData = dir.resolve("model-data");
+        TestEmbeddings.install(modelData, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 4);
+        var loading = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var backend = new TestEmbeddings.FakeBackend();
+        backend.dimension = 4;
+        fake.putFolder("inbox", "INBOX", "7", "1");
+        try (var embeddings = TestEmbeddings.create(TestEmbeddings.properties(modelData, TestEmbeddings.MODEL_ID),
+                (modelDir, spec, device, nativeCache) -> {
+                    loading.countDown();
+                    try {
+                        if (!release.await(10, TimeUnit.SECONDS)) { throw new AssertionError("not released"); }
+                    } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new AssertionError(e); }
+                    return backend;
+                })) {
+            var service = service(() -> fake, () -> new Pandoc("unused"), embeddings);
+            try {
+                assertThat(service.start("local").status()).isEqualTo(SyncStart.Status.STARTED);
+                assertThat(loading.await(10, TimeUnit.SECONDS)).isTrue();
+                assertThat(service.runningHere("local")).isTrue();
+                var status = store().readSyncStatus().orElseThrow();
+                assertThat(status.state()).isEqualTo("running");
+                assertThat(status.phase()).isEqualTo("preparingModel");
+                assertThat(fake.foldersCalls).isZero();
+            } finally {
+                release.countDown();
+                awaitDone(service);
+            }
+            var done = store().readSyncStatus().orElseThrow();
+            assertThat(done.state()).isEqualTo("completed");
+            assertThat(done.phase()).isEqualTo("downloading");
+            assertThat(store().keys()).hasSize(1);
+        }
+    }
+
+    @Test void modelPreparationFailureRecordsFailedStatusBeforeSignIn() throws Exception {
+        Path modelData = dir.resolve("model-data-fail");
+        TestEmbeddings.install(modelData, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 4);
+        fake.putFolder("inbox", "INBOX", "7", "1");
+        try (var embeddings = TestEmbeddings.create(TestEmbeddings.properties(modelData, TestEmbeddings.MODEL_ID),
+                (modelDir, spec, device, nativeCache) -> {
+                    throw new java.io.IOException("synthetic model download failure");
+                })) {
+            var service = service(() -> fake, () -> new Pandoc("unused"), embeddings);
+            assertThat(service.start("local").status()).isEqualTo(SyncStart.Status.STARTED);
+            awaitDone(service);
+            var status = store().readSyncStatus().orElseThrow();
+            assertThat(status.state()).isEqualTo("failed");
+            assertThat(status.phase()).isEqualTo("preparingModel");
+            assertThat(status.signInRejected()).isFalse();
+            assertThat(status.error()).contains("synthetic model download failure");
+            assertThat(fake.foldersCalls).isZero();
+            assertThat(forgotten).hasValue(0);
+        }
     }
 
     @Test void closeFailureDoesNotLogSuccessfulCompletion() {

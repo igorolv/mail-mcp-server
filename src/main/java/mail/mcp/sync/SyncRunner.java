@@ -102,6 +102,11 @@ public final class SyncRunner {
         boolean checkMetadata = !store.readSyncStatus().map(status -> "completed".equals(status.state())).orElse(false);
         var embeddingRun = embeddings == null ? null : embeddings.newIndexingRun();
         try {
+            if (embeddings != null && embeddings.enabled()) {
+                report.phase(SyncPhase.PREPARING_MODEL);
+                listener.preparingModel();
+                embeddings.prepareIndexing();
+            }
             report.phase(SyncPhase.CHECKING_LOCAL);
             synchronize(checkMetadata, report, embeddingRun);
             report.write("completed", Instant.now(), null, false);

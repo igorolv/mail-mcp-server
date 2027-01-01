@@ -2,6 +2,8 @@ package mail.mcp.sync;
 
 /** Stages of one run in order; {@link #id()} is the value in sync-status.json and syncStatus. */
 public enum SyncPhase {
+    /** Downloading, verifying and loading the local embedding model when vectors are enabled. */
+    PREPARING_MODEL("preparingModel"),
     /** Saved messages are compared with the index, without network access. */
     CHECKING_LOCAL("checkingLocal"),
     /** Signing in and listing the included folders. */

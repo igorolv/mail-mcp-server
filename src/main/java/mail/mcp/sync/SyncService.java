@@ -70,7 +70,6 @@ public final class SyncService {
         }
         MailSource source = null;
         try {
-            if (embeddings.enabled()) { embeddings.prepareIndexing(); }
             source = registry.resolve(name).openSource();
             MailSource session = source;
             Thread thread = Thread.ofPlatform().daemon().name("sync-" + name).unstarted(() -> {

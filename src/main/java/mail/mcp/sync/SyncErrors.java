@@ -1,6 +1,7 @@
 package mail.mcp.sync;
 
 import mail.mcp.connections.SecretUnavailableException;
+import mail.mcp.embedding.ModelUnavailableException;
 import mail.mcp.index.IndexLockedException;
 import mail.mcp.source.ews.EwsAuthenticationException;
 import mail.mcp.source.ews.EwsException;
@@ -25,6 +26,7 @@ public final class SyncErrors {
         return switch (e) {
             case IndexLockedException locked -> locked.getMessage();
             case SecretUnavailableException command -> command.getMessage();
+            case ModelUnavailableException model -> model.getMessage();
             case OAuthException oauth -> oauth.getMessage();
             case ImapException imap -> imap.getMessage();
             case EwsAuthenticationException ignored ->

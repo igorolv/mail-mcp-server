@@ -295,8 +295,8 @@ none of the downloaded/failed/removed counters. No reading tool initiates source
 `sync-status.json` is atomically replaced by `SyncRunner`, which runs only while its caller holds
 the connection's Lucene writer lock. Fields: `state` (running/completed/failed), `pid`,
 `startedAt`, optional `finishedAt`, ordered `folders`, optional `error`, `signInRejected`, and
-`phase`: the `SyncPhase` id reached (`checkingLocal`, `signingIn`, `checkingFolders`,
-`applyingChanges`, `downloading`; stages and their output in
+`phase`: the `SyncPhase` id reached (`preparingModel` when vectors are enabled, `checkingLocal`,
+`signingIn`, `checkingFolders`, `applyingChanges`, `downloading`; stages and their output in
 [commands.md](commands.md#mail-sync)). A failed run keeps the phase where it stopped; status
 files written before phases read as null. `SyncRunner` writes the status and logs
 `Sync phase: <id>` at INFO before it tells its `SyncListener`; `mail-sync` prints listener events,
@@ -330,8 +330,12 @@ process. A password that could not be obtained is not a rejection: no credential
 message goes to `error`, and the next `sync` may start (`docs/build-config-agent.md`,
 "Windows Credential Manager" and "Password commands").
 
-`SyncService.start` checks the definition, in-process running map, rejected status and pandoc,
-then opens the Lucene writer before constructing a lazy source. A competing writer returns
+`SyncService.start` checks the definition, in-process running map, rejected status, pandoc and
+model configuration (`vectorVersion`), then opens the Lucene writer before constructing a lazy
+source. It does not download or load the embedding model synchronously: the background worker
+prepares the model during `preparingModel` before local reconciliation and before signing in, so
+model load failures record `state=failed`, `phase=preparingModel`, the model error message and
+`signInRejected=false` without contacting the mailbox. A competing writer returns
 `lockedByOtherProcess` without opening a source or changing status. One daemon platform thread
 named `sync-<connection>` owns the source and index for its run; it closes both, logs a local or
 unexpected failure with its full stack trace (EWS, IMAP, OAuth, password and lock failures by

@@ -5,6 +5,9 @@ import mail.mcp.model.FolderProgress;
 
 /** What a run reports to its caller while it works; every method does nothing by default. */
 public interface SyncListener {
+    /** Preparing the local embedding model before indexing, when vectors are enabled. */
+    default void preparingModel() { }
+
     /** Local check starts; full after a run that did not complete, when every meta.json is compared. */
     default void checkingLocal(boolean full) { }
 

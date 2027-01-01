@@ -158,12 +158,13 @@ public class ModelFilesTest {
             assertThat(server.count("/synthetic/repo/resolve/rev-1/onnx/tokenizer.json")).isEqualTo(1);
         }
 
-        // The MCP sync path prepares its selected model before opening the mailbox source.
+        // The MCP sync path prepares its selected model in the background before reading the mailbox.
         Path syncData = temp.resolve("sync-prep");
         TestEmbeddings.install(syncData, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 1);
         var syncBackend = new TestEmbeddings.FakeBackend();
         syncBackend.dimension = 4;
         var loads = new AtomicInteger();
+        var loadsBeforeSignIn = new AtomicInteger(-1);
         try (var embeddings = TestEmbeddings.create(TestEmbeddings.properties(syncData, TestEmbeddings.MODEL_ID),
                 (dir, spec, device, nativeCache) -> {
                     loads.incrementAndGet();
@@ -171,19 +172,33 @@ public class ModelFilesTest {
                 })) {
             var source = new FakeMailSource();
             source.putFolder("inbox", "INBOX", "7");
+            mail.mcp.source.MailSource checkedSource = new mail.mcp.source.MailSource() {
+                @Override public List<mail.mcp.source.RemoteFolder> folders() {
+                    loadsBeforeSignIn.set(loads.get());
+                    return source.folders();
+                }
+                @Override public mail.mcp.source.FolderChanges changes(mail.mcp.source.RemoteFolder f, String c, java.util.Set<String> k) {
+                    return source.changes(f, c, k);
+                }
+                @Override public Map<String, mail.mcp.source.RemoteMessageInfo> metadata(mail.mcp.source.RemoteFolder f, String c, java.util.Collection<String> r) {
+                    return source.metadata(f, c, r);
+                }
+                @Override public mail.mcp.source.Downloaded download(mail.mcp.source.RemoteFolder f, String r, Path t) {
+                    return source.download(f, r, t);
+                }
+                @Override public void close() { source.close(); }
+            };
             Path connectionDir = syncData.resolve("local");
             var definition = new ConnectionDefinition("local", null, ConnectionType.IMAP, AuthKind.APP_PASSWORD,
                     null, null, connectionDir, null);
-            var registry = new ConnectionRegistry(List.of(definition), d -> {
-                assertThat(loads.get()).as("model prepared before the source is created").isEqualTo(1);
-                return new MailConnection(d, () -> source);
-            });
+            var registry = new ConnectionRegistry(List.of(definition), d -> new MailConnection(d, () -> checkedSource));
             var mapper = new JsonConfig().mailMcpObjectMapper();
             var sync = new SyncService(registry, () -> new Pandoc("unused"), mapper, embeddings, TestSettings.INDEXING);
             assertThat(sync.start("local").status()).isEqualTo(SyncStart.Status.STARTED);
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (sync.runningHere("local") && System.nanoTime() < deadline) { Thread.sleep(10); }
             assertThat(sync.runningHere("local")).isFalse();
+            assertThat(loadsBeforeSignIn.get()).as("model prepared before reading the mailbox").isEqualTo(1);
             assertThat(loads.get()).isEqualTo(1);
             assertThat(new MessageStore(connectionDir, mapper).readSyncStatus().orElseThrow().state())
                     .isEqualTo("completed");

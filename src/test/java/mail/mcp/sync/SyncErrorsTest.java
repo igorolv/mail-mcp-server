@@ -1,5 +1,6 @@
 package mail.mcp.sync;
 
+import mail.mcp.embedding.ModelUnavailableException;
 import mail.mcp.source.ews.EwsTransportException;
 import org.apache.hc.client5.http.ConnectTimeoutException;
 import org.apache.hc.client5.http.HttpHostConnectException;
@@ -48,5 +49,12 @@ class SyncErrorsTest {
                 .isEqualTo("EWS connection failed: IOException; check the url and the network");
         assertThat(transport(null))
                 .isEqualTo("EWS connection failed: EwsTransportException; check the url and the network");
+    }
+
+    @Test void modelUnavailableUsesItsMessageAndDoesNotRejectSignIn() {
+        var failure = new ModelUnavailableException("Model file missing");
+        assertThat(SyncErrors.describe(failure)).isEqualTo("Model file missing");
+        assertThat(SyncErrors.signInRejected(failure)).isFalse();
+        assertThat(SyncErrors.needsStackTrace(failure)).isTrue();
     }
 }

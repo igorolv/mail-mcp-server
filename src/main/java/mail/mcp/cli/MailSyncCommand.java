@@ -65,7 +65,10 @@ public record MailSyncCommand(ObjectFactory<ConnectionRegistry> registry, Object
         try {
             String expectedVersion = embeddings.enabled() ? embeddings.vectorVersion() : null;
             MailIndex.requireCompatible(selected.connectionDir(), expectedVersion, options.maxChars());
-            if (embeddings.enabled()) { embeddings.prepareIndexing(); }
+            if (embeddings.enabled()) {
+                out.println("  Preparing embedding model");
+                embeddings.prepareIndexing();
+            }
             var connection = registry.getObject().resolve(selected.name());
             try (MailIndex index = MailIndex.openWriter(selected.connectionDir(), false, expectedVersion, options.maxChars());
                  var source = connection.openSource()) {

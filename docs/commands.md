@@ -72,6 +72,7 @@ the file, for example an antivirus; a failure is reported only when the retries 
 ```text
 Mail sync (read-only; one sign-in attempt)
 Connection: mailru (imap, app-password; address and credentials hidden)
+  Preparing embedding model
   Checking saved messages against the index
   Signing in and listing folders
   Checking changes: 1 folders
@@ -93,6 +94,7 @@ tool:
 
 | Output line | `phase` | What happens |
 |---|---|---|
+| `Preparing embedding model` | `preparingModel` | Downloads, verifies and loads the selected local embedding model when vectors are enabled; skipped when `MAIL_MCP_EMBEDDING_MODEL=none` |
 | `Checking saved messages against the index` | `checkingLocal` | Offline comparison of saved messages with the search index. After a run that did not complete, the line reads `Checking every saved message against the index (last run not recorded as completed)`: every saved message is read, which takes minutes for tens of thousands of messages, with `<N> saved messages checked` every 10,000 |
 | `Signing in and listing folders` | `signingIn` | The single sign-in and the folder list |
 | `Checking changes: <N> folders` | `checkingFolders` | New, removed and changed messages of every included folder, and metadata of new messages; `<folder>: <N> new, <M> gone` for each folder with new or removed messages |

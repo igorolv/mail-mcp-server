@@ -221,7 +221,7 @@ class MailSyncCommandTest {
                     () -> new mail.mcp.convert.Pandoc("unused"), embeddings, INDEXING).run(new String[] {"test"},
                     new PrintStream(output, true, StandardCharsets.UTF_8))).isZero();
             assertThat(loads.get()).isEqualTo(1);
-            assertThat(output()).contains("  Embedded 0 chunks (0 truncated)");
+            assertThat(output()).contains("  Preparing embedding model", "  Embedded 0 chunks (0 truncated)");
         }
     }
 
