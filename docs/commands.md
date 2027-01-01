@@ -20,7 +20,7 @@ it is `build\libs\mail-mcp-server.jar`.
 | `mail-sync <connection>` | yes, one sign-in | Synchronizes one mailbox and prints a line per folder |
 | `mail-reprocess <connection>` | no | Re-extracts attachments from saved MIME and replaces indexed chunks |
 | `mail-reindex <connection>` | no | Rebuilds the connection's search index from the files on disk |
-| `mail-analyze <word>...` | no | Shows how search analyzes words: Russian stems, word-forms rules, stop words |
+| `mail-analyze <word>...` | no | Shows how search analyzes words: Russian stems and stop words |
 | `gmail-oauth <connection>` | yes, Google only | Gets the first Gmail OAuth2 consent in the browser and stores the refresh token |
 
 Common rules:
@@ -30,8 +30,7 @@ Common rules:
   may write a connection's data, so they exit with code 5 while another command or an MCP server
   syncs the same connection. A running MCP server that is not syncing does not block them.
 - The same three need [pandoc](https://pandoc.org/installing.html) on `PATH` and check for it
-  before they open the index or the mailbox. They also check the optional
-  [word forms file](search.md#word-forms) first and stop on an invalid rule.
+  before they open the index or the mailbox.
 - Output shows folder paths and counts. Addresses, subjects, credentials and server error text
   are never printed. Failures print `RESULT: FAILED (<fixed message>)`. For a local storage or
   unexpected error the message names only the exception class; `mail-sync` writes its stack trace
@@ -91,7 +90,7 @@ tool:
   A recognized move counts as none of them. In the `<N> new, <M> gone` lines, a message moved
   between included folders still counts as new in one folder and gone in the other: moves are
   recognized only afterwards.
-- When the search index has to be rebuilt (a new index version or changed word forms), the run
+- When the search index has to be rebuilt, the run
   first restores it from disk without network access and prints `<N> messages indexed` every
   1,000 messages.
 - After an interruption, the next run cleans up incomplete directories and continues without
@@ -169,9 +168,8 @@ produces a warning and the unavailable text is omitted. Restore missing files or
 Downloaded messages finish conversion. Failed messages keep metadata only. Recovery removes
 incomplete directories without metadata.
 
-Run it after editing the [word forms file](search.md#word-forms), or when a tool says the index
-was built by an older version (a requested sync rebuilds it as well). To retry failed conversions
-with saved MIME, use `mail-reprocess`.
+Run it when a tool says the index was built by an older version. A requested sync also
+rebuilds the index. To retry failed conversions with saved MIME, use `mail-reprocess`.
 
 ```text
 Mail reindex (offline)
@@ -185,19 +183,16 @@ RESULT: OK (1002 messages indexed)
 java -jar mail-mcp-server.jar mail-analyze письмо писем договоры и
 ```
 
-Shows how search analyzes each word, using the current word forms file. It needs no connections,
+Shows how the standard Russian analyzer processes each word. It needs no connections,
 index, pandoc or network.
 
 ```text
-Word forms: <data-dir>/word-forms.txt
-писем -> письм (word-forms.txt line 1)
+письмо -> письм (Snowball)
+писем -> пис (Snowball)
 договоры -> договор (Snowball)
 и -> stop word
 RESULT: OK
 ```
-
-Without a word forms file the first line adds `(none found; using Snowball)`. An invalid file
-prints `RESULT: FAILED (<filename> line <n>: <reason>)` and exits with 2.
 
 ## gmail-oauth
 
@@ -217,7 +212,7 @@ Run it again whenever Google revokes or expires the token.
 |---|---|
 | 0 | Success, or `--help` |
 | 1 | Unexpected local error |
-| 2 | Wrong arguments, invalid configuration or word forms file, missing pandoc, OAuth failure, or a password that could not be obtained (no sign-in) |
+| 2 | Wrong arguments, invalid configuration, missing pandoc, OAuth failure, or a password that could not be obtained (no sign-in) |
 | 3 | Sign-in rejected; no retry |
 | 4 | Network, protocol or local storage error |
 | 5 | Another process is writing this connection's data |
@@ -231,6 +226,5 @@ Run it again whenever Google revokes or expires the token.
 | First setup of a mailbox | Ask the agent to `sync`; for a large mailbox or terminal progress, `mail-sync <connection>` |
 | A sign-in was rejected | Fix the configuration, then `mail-sync <connection>` |
 | A new version converts mail differently (see its release notes) | `mail-reprocess <connection>` |
-| You edited `word-forms.txt` | `mail-analyze` to check, then `mail-reindex` for each connection |
 | A tool says the index was built by an older version | `mail-reindex <connection>`, or ask the agent to `sync` |
 | The Gmail OAuth token expired | `gmail-oauth <connection>`, then `mail-sync <connection>` |

@@ -79,7 +79,7 @@ the same synchronization loop, stored text, direct filters and reading tools.
   each CHUNK before atomic publication. Keep the existing commit cadence and one writer.
   A metadata change or move preserves vectors and the pending marker. No embedding reuse
   between messages, vector lookup by text hash or disk cache. Revisit only after measurements.
-- Store one model identity per index in commit data alongside schema and word forms.
+- Store one model identity per index in commit data alongside the schema.
   Include the pinned files and formatting version. A fresh index may start with vectors.
   Enabling vectors on an existing lexical index or changing the model requires full
   `mail-reindex` from originals. Prevent mixed vector spaces. Keep lexical reads

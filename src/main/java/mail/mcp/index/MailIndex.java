@@ -5,7 +5,6 @@ import mail.mcp.model.MailChunk;
 import mail.mcp.model.MailMessage;
 import mail.mcp.model.MessageMeta;
 import mail.mcp.store.MessageStore;
-import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.document.Document;
 import org.apache.lucene.document.Field;
 import org.apache.lucene.document.LongPoint;
@@ -55,14 +54,10 @@ public final class MailIndex implements AutoCloseable {
 
     private final FSDirectory directory;
     private final IndexWriter writer;
-    private final WordForms forms;
-    private final Analyzer analyzer;
 
-    private MailIndex(FSDirectory directory, IndexWriter writer, WordForms forms) {
+    private MailIndex(FSDirectory directory, IndexWriter writer) {
         this.directory = directory;
         this.writer = writer;
-        this.forms = forms;
-        this.analyzer = writer.getAnalyzer();
     }
 
     public static MailIndex openWriter(Path connectionDir) {
@@ -70,10 +65,6 @@ public final class MailIndex implements AutoCloseable {
     }
 
     public static MailIndex openWriter(Path connectionDir, boolean recreate) {
-        return openWriter(connectionDir, recreate, WordForms.none());
-    }
-
-    public static MailIndex openWriter(Path connectionDir, boolean recreate, WordForms forms) {
         try {
             Path path = Files.createDirectories(connectionDir.resolve("index"));
             FSDirectory directory = FSDirectory.open(path);
@@ -81,22 +72,15 @@ public final class MailIndex implements AutoCloseable {
                 boolean current = false;
                 if (DirectoryReader.indexExists(directory)) {
                     try (var reader = DirectoryReader.open(directory)) {
-                        var data = reader.getIndexCommit().getUserData();
-                        current = SCHEMA.equals(data.get("schema"))
-                                && java.util.Objects.equals(data.get("wordForms"), forms.hash());
+                        current = current(reader.getIndexCommit().getUserData());
                     }
                 }
-                var analyzer = MailAnalyzers.analyzer(forms);
+                var analyzer = MailAnalyzers.analyzer();
                 var config = new IndexWriterConfig(analyzer);
                 if (recreate || !current) { config.setOpenMode(IndexWriterConfig.OpenMode.CREATE); }
-                final IndexWriter writer;
-                try { writer = new IndexWriter(directory, config); }
-                catch (IOException | RuntimeException e) {
-                    if (!forms.empty()) { analyzer.close(); }
-                    throw e;
-                }
-                var index = new MailIndex(directory, writer, forms);
-                writer.setLiveCommitData(index.commitData().entrySet());
+                var writer = new IndexWriter(directory, config);
+                var index = new MailIndex(directory, writer);
+                writer.setLiveCommitData(commitData().entrySet());
                 return index;
             } catch (IOException | RuntimeException e) {
                 try { directory.close(); }
@@ -275,10 +259,12 @@ public final class MailIndex implements AutoCloseable {
         catch (IOException e) { throw new UncheckedIOException(e); }
     }
 
-    private Map<String, String> commitData() {
-        String hash = forms.hash();
-        return hash == null ? Map.of("schema", SCHEMA) : Map.of("schema", SCHEMA, "wordForms", hash);
+    static boolean current(Map<String, String> data) {
+        // Older indexes built with custom stems must be rebuilt with standard analysis.
+        return SCHEMA.equals(data.get("schema")) && !data.containsKey("wordForms");
     }
+
+    private static Map<String, String> commitData() { return Map.of("schema", SCHEMA); }
 
     public Set<String> keys() {
         try (var reader = DirectoryReader.open(writer)) {
@@ -435,10 +421,7 @@ public final class MailIndex implements AutoCloseable {
     @Override public void close() {
         try {
             try { writer.close(); }
-            finally {
-                try { directory.close(); }
-                finally { if (!forms.empty()) { analyzer.close(); } }
-            }
+            finally { directory.close(); }
         } catch (IOException e) { throw new UncheckedIOException(e); }
     }
 }

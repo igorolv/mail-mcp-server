@@ -146,18 +146,8 @@ same rebuild error as search below.
 
 ## Search
 
-Text search reloads optional user rules through a `Supplier<WordForms>` on every call and
-opens its reader with that snapshot. Invalid rules raise `IllegalArgumentException` naming
-the file and line. After the schema check, a changed effective mapping raises
-`IllegalStateException("The word forms list changed since the index was built; run 'mail-reindex <connection>' in a terminal or start a sync to rebuild it")`.
-Text queries and highlighting share that analyzer. Explicitly listed words override Russian
-stop words as well; English fields and unlisted stop words keep their existing behavior.
-Missing/empty rules keep the existing
-analyzer and require no reindex for indexes built without rules. Date-only searches do not
-load or validate the file, and ignore its commit hash; listMessages and getThread also keep
-working. No reader call triggers a rebuild. `SyncService.start` loads and validates the rules
-on every call before opening the writer or signing in; a differing hash rebuilds through
-existing disk reconciliation. Spring supplies the configured path lazily, so edits need no restart.
+Text queries and highlighting share the index analyzer. Incompatible indexes require
+an offline rebuild or a requested sync. Reader calls never trigger a rebuild.
 
 `SearchTools.search` returns `SearchResult(connection, query, field, folder, total, offset,
 nextOffset, hits, since, until)`. Each `SearchHitInfo` includes key, folder key, date, displayed from, subject,
@@ -244,11 +234,6 @@ Wrong matches: Q025:S024, Q028:S025, Q029:S024, Q067:S037, Q068:S041,
 Q079:S047, Q080:S048. Snowball misses irregular Russian forms and conflates some names;
 precision collisions and raw synthetic secret matches remain accepted limitations.
 `SearchControlSetTest` requires recall ≥ 0.91 and at most 7 false positives.
-This baseline stays unchanged without a word forms file. The 2026-10-27 offline test with
-`src/test/resources/word-forms/control-set.txt` (four groups, including `человек люди`) reaches
-**7/7** irregular matches and **86/86** overall, with the same **7 false positives**.
-Explicitly listed stop words are retained only in Russian analysis; other stop words and
-English fields keep their original behavior.
 
 ## Sender summary
 
@@ -262,8 +247,7 @@ so their sum can exceed messages. Copies share a stored `from` by that rule, so 
 
 The address is parsed from the stored display `from`: `Name <address>` or a bare address, lowercased.
 Several senders, a value without `@` and a missing `from` (failed messages) count as `withoutSender`
-and appear in no row. The domain is the text after the last `@`. Query, word-form and schema checks
-equal those of search; without a query the word forms file is not loaded. Sender and query echo pass
+and appear in no row. The domain is the text after the last `@`. Query and schema checks match those of search. Sender and query echo pass
 through `SecretRedactor`; grouping and counts use raw values.
 
 `from` in `search` and `summarizeSenders` filters on the lowercased `fromAddress` (MESSAGE)

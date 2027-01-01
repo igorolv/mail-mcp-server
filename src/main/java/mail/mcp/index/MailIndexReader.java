@@ -62,30 +62,24 @@ public final class MailIndexReader implements AutoCloseable {
     private final FSDirectory directory;
     private final DirectoryReader reader;
     private final IndexSearcher searcher;
-    private final WordForms forms;
     private final Analyzer analyzer;
 
-    private MailIndexReader(FSDirectory directory, DirectoryReader reader, WordForms forms) {
+    private MailIndexReader(FSDirectory directory, DirectoryReader reader) {
         this.directory = directory;
         this.reader = reader;
         this.searcher = new IndexSearcher(reader);
-        this.forms = forms;
-        this.analyzer = MailAnalyzers.analyzer(forms);
+        this.analyzer = MailAnalyzers.analyzer();
     }
 
     /** Empty when index/ has no commit yet. Opens the last commit; one reader per tool call. */
     public static Optional<MailIndexReader> open(Path connectionDir) {
-        return open(connectionDir, WordForms.none());
-    }
-
-    public static Optional<MailIndexReader> open(Path connectionDir, WordForms forms) {
         Path path = connectionDir.resolve("index");
         if (!Files.isDirectory(path)) { return Optional.empty(); }
         try {
             FSDirectory directory = FSDirectory.open(path);
             try {
                 if (DirectoryReader.indexExists(directory)) {
-                    return Optional.of(new MailIndexReader(directory, DirectoryReader.open(directory), forms));
+                    return Optional.of(new MailIndexReader(directory, DirectoryReader.open(directory)));
                 }
             } catch (IOException | RuntimeException e) {
                 try { directory.close(); } catch (IOException closeError) { e.addSuppressed(closeError); }
@@ -102,12 +96,7 @@ public final class MailIndexReader implements AutoCloseable {
     }
 
     public boolean current() {
-        try { return MailIndex.SCHEMA.equals(reader.getIndexCommit().getUserData().get("schema")); }
-        catch (IOException e) { throw new UncheckedIOException(e); }
-    }
-
-    public boolean wordFormsCurrent() {
-        try { return java.util.Objects.equals(reader.getIndexCommit().getUserData().get("wordForms"), forms.hash()); }
+        try { return MailIndex.current(reader.getIndexCommit().getUserData()); }
         catch (IOException e) { throw new UncheckedIOException(e); }
     }
 
@@ -541,10 +530,7 @@ public final class MailIndexReader implements AutoCloseable {
     @Override public void close() {
         try {
             try { reader.close(); }
-            finally {
-                try { directory.close(); }
-                finally { if (!forms.empty()) { analyzer.close(); } }
-            }
+            finally { directory.close(); }
         } catch (IOException e) { throw new UncheckedIOException(e); }
     }
 }

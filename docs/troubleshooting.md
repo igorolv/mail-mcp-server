@@ -76,14 +76,14 @@ operation to finish. `syncStatus` reports sync runs only, not progress of offlin
 
 ## Search asks for a reindex
 
-If search says the index was built by an older version, or that the word forms changed, run
+If search says the index was built by an older version, run
 `mail-reindex <connection>` (offline) or start a sync.
 
 ## Search misses a message
 
 Check `listFolders` (`synced`) and `syncStatus`: results are incomplete during a synchronization.
-Irregular Russian forms and synonyms do not match without a
-[word forms file](search.md#word-forms); try another form or the other language.
+Irregular Russian forms and synonyms can be missed. Try another form or the other language.
+Use [mail-analyze](commands.md#mail-analyze) to check Russian stemming.
 
 ## The build cannot overwrite the jar
 

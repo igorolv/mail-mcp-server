@@ -203,41 +203,13 @@ that all current remote mail is available locally.
 
 ## Word forms
 
-Snowball does not join irregular forms such as `письмо` and `писем`, or `ребёнок` and `дети`.
-To join them, create an optional UTF-8 file `word-forms.txt` in the data directory
-(`%USERPROFILE%\.mail-mcp-server\word-forms.txt`); `MAIL_MCP_WORD_FORMS_FILE` points elsewhere.
-One file serves all connections. Search works as usual without it.
-
-```text
-# First word chooses the stem for the whole group
-письмо писем
-ребёнок дети
-человек люди
-```
-
-- Each line is a group of at least two different words, letters only, separated by spaces. `#`
-  starts a comment. Case and `ё`/`е` do not matter.
-- A word can belong to one group only. Repeats within a group are allowed.
-- Every listed word is analyzed like the group's first word; forms you do not list still use
-  Snowball. Listed words are searchable even when they are stop words (`человек`).
-- One-word synonyms work (`счёт инвойс`), but widen results and can reduce precision. Phrases are
-  not supported.
-- The file applies to Russian analysis only; English is unchanged.
-
-After editing the file:
-
-1. Check the rules: `java -jar mail-mcp-server.jar mail-analyze писем дети`
-   ([`mail-analyze`](commands.md#mail-analyze)). An invalid file is reported with its line number.
-2. Rebuild the index of every connection offline: `mail-reindex <connection>`
-   ([`mail-reindex`](commands.md#mail-reindex)), or let the next requested sync rebuild it.
-
-The server rereads the file on every text search; no restart is needed. Until the index is
-rebuilt, a text search reports that the word forms changed. Date-only search, `listMessages` and
-`getThread` keep working. Comments, spacing and the order of groups do not require a rebuild.
+The standard Russian and English analyzers reduce common inflections to stems.
+For example, `договор` and `договоры` share a stem. Use
+[`mail-analyze`](commands.md#mail-analyze) to inspect Russian stems and stop words offline.
 
 ## Known limits
 
-- Without a word forms file, irregular Russian forms are missed (see above).
+- Irregular Russian forms such as `письмо` and `писем` can have different stems. Try both in separate queries.
 - The stemmer sometimes joins different names (`Тестову` matches `Тестова`).
 - The agent should retry with other forms, synonyms or the other language before concluding that
   a message does not exist; the `search` tool description tells it so.

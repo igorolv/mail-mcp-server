@@ -205,7 +205,6 @@ These settings change the server's defaults:
 | `MAIL_MCP_HTTP_ALLOWED_ORIGINS` | unset | Additional comma-separated HTTP(S) origins including scheme and any port |
 | `MAIL_MCP_DATA_DIR` | `%USERPROFILE%\.mail-mcp-server` | Root of local data and logs |
 | `MAIL_MCP_CONNECTIONS_FILE` | `<data-dir>\connections.json` | The [connections file](connections.md) |
-| `MAIL_MCP_WORD_FORMS_FILE` | `<data-dir>\word-forms.txt` | Optional [word forms](search.md#word-forms) |
 | `MAIL_MCP_REDACT_SECRETS` | `false` | Replace recognized secrets in tool responses ([Secret filter](security.md#secret-filter)) |
 
 Set them where the client starts the server, then restart it. Claude Code:

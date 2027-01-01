@@ -20,7 +20,7 @@ All three user mailboxes work: corporate Exchange (EWS), Mail.ru and Gmail
 - full and incremental synchronization;
 - messages and attachments on disk, with bodies and attachment text in Markdown;
 - search with Russian and English morphology, including attachment text;
-- an optional user word forms file and the offline `mail-analyze` command;
+- the offline `mail-analyze` command for Russian stems and stop words;
 - date filters in search and message lists, and date-only search;
 - local conversations across folders of one connection;
 - message copies counted once in search and conversations, with other copies listed in `copies`;
@@ -88,7 +88,6 @@ runs do not repeat that work. The measured Mail.ru runs are in
 | 5 MiB XLSX text conversion threshold (`docs/mime-agent.md`) | An optional user-run `mail-reprocess` applies the threshold to saved messages: for XLSX files over 5 MiB, old text disappears from `.md` files and search, while originals remain. Until reprocessing, old text is available; reads and `mail-reindex` retain it for `converted` messages | 2026-10-27; 640 tests, 1 expected skip, 0 failures |
 | read/flagged snapshots (`docs/storage-agent.md`, `docs/tools-agent.md`) | EWS and Mail.ru delivery of read/flag changes and selective metadata updates passed ([results.md](results.md), sections 1–2). Remaining: compare `getMessage`, `listMessages`, text search, date search and `getThread` after setting and clearing flags in the mail client and running sync; confirm no MIME download or content change | 2026-10-27; 655 tests, 1 expected skip, 0 failures |
 | Message copy grouping (`docs/search.md`) | Restart the MCP server and find a saved message present in several folders, such as a message sent to yourself: `search` and `getThread` show one card, with other keys and folders in `copies`; totals and paging count the group once. No index rebuild or sync is needed for current schema 5 | 2026-10-27; 665 tests, 1 expected skip, 0 failures |
-| User word forms (`docs/search.md`) | Optionally create `word-forms.txt`, check rules with `mail-analyze`, run `mail-reindex` for each connection and search for irregular forms on saved data. After editing, check that text search refuses until a rebuild; lists, conversations and date-only search should work. No rebuild is needed if the file is absent | 2026-10-27; 681 tests, 1 expected skip, 0 failures; synthetic baseline: `docs/tools-agent.md`, Search |
 | 256 KiB IMAP MIME blocks on Mail.ru (`docs/imap-source-agent.md`) | On the next user-requested Mail.ru sync that downloads new messages, confirm successful downloads and conversion. Gmail already passed the user-run check ([results.md, section 2](results.md#2-mailru-and-gmail)); no reprocessing is needed | 2026-10-28; 709 tests, 1 expected skip, 0 failures |
 | Gmail reuse by `stableId` across a UIDVALIDITY reset (`docs/storage-agent.md`) | Cannot be triggered deliberately; if a Gmail `mail-sync` reports a reset of All Mail, check that previously saved, uniquely identified messages retain their keys and paths without redownloading; genuinely new messages may still download. All Mail sync, labels and label search already passed ([results.md, section 2](results.md#2-mailru-and-gmail)) | 2026-10-28; offline tests |
 | RFC 1556 directional charsets `iso-8859-6-e/-i`, `iso-8859-8-e/-i` (`docs/mime-agent.md`) | Run `mail-reprocess gmail`: the one Gmail message that failed with `MIME parsing failed (UnsupportedEncodingException)` should become `converted` with a readable Hebrew body and subject. Optionally run `mail-reprocess mailru` and compare its 7 charset failures ([results.md](results.md)) | 2026-10-31; 730 tests, 1 expected skip, 0 failures |
@@ -118,7 +117,7 @@ Principles and data flow. Details are in the engineering documents (section 3.3)
    - attachments as files, each with its text in `<file>.md` alongside it.
 2. **Lucene is a derived index.** One index per connection serves as both catalog and search.
    It can be rebuilt from disk without the network (`mail-reindex`). The schema version is stored
-   in commit data; an index with an older schema or a different word forms hash is recreated when
+   in commit data; an incompatible index is recreated when
    the writer opens.
 3. **Sync cursors are in `folders.json`:** IMAP uses `UIDVALIDITY` and a UID list; EWS uses
    `SyncState` from `SyncFolderItems`.

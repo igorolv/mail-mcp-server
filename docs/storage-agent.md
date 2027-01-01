@@ -246,13 +246,9 @@ exceptions propagate unchanged and are not retried.
 
 ## Lucene catalog and reconciliation
 
-`MailIndexReader.open(dir, forms)` keeps one rule snapshot per call. `current()` checks only
-schema; `wordFormsCurrent()` separately compares the commit hash with the supplied rules.
-Thus date-only search, listMessages and getThread continue reading current-schema commits
-after rule edits. Reader tools never rebuild an index.
-
-`MailIndex.openWriter` creates `index/` and opens an `IndexWriter` on `FSDirectory`, using
-`MailAnalyzers.analyzer(forms)`. Missing/empty forms use the unchanged shared analyzer.
+`MailIndexReader.open(dir)` opens a committed snapshot. Readers never rebuild an index.
+`MailIndex.openWriter` creates `index/` and opens an `IndexWriter` on `FSDirectory` using
+the shared `MailAnalyzers.analyzer()`.
 Lucene core, analysis-common, queryparser and highlighter use 10.5.2.
 The exact `owner` term spans both types. `type` selects MESSAGE or CHUNK. Only MESSAGE has
 the exact `key` update term. Its stored `catalog` contains structured `MailMessage` headers,
@@ -282,8 +278,7 @@ absent count means zero). The remaining MESSAGE fields are listed below.
 | `attachmentNames` | Decoded names, or stored filenames when unnamed, joined by newline | `StoredField` only |
 | `attachmentName`, `attachmentFile` | One decoded name per attachment, falling back to its stored filename | `TextField`, not stored |
 
-`MailAnalyzers` uses one shared `PerFieldAnalyzerWrapper` without rules; nonempty rules get
-an analyzer for the loaded snapshot. The ordinary default is `RussianAnalyzer`.
+`MailAnalyzers` uses one shared `PerFieldAnalyzerWrapper` with the default `RussianAnalyzer`.
 The `_en` fields use `EnglishAnalyzer` with both English and Russian default stop words.
 Address fields and `attachmentFile` use `KeywordTokenizer` and `LowerCaseFilter`, preserving
 complete addresses and filenames. `attachmentName` uses `PatternTokenizer("[^\\p{L}\\p{N}]+", -1)`,
@@ -295,21 +290,10 @@ are separate context fields. The filter-only `chunkSender` holds normalized send
 numeric DocValues-only `chunkFolder` holds the number in the local folder key. Both types use
 `keySort`. No aggregate text field is built.
 
-`WordForms` holds immutable normalized word→stem and source-line maps loaded from the optional
-user file. Its hash is lowercase SHA-256 over UTF-8 `<word>\t<stem>\n` lines sorted by word;
-empty rules have a null hash. Comments, spacing and group order do not affect the hash.
-Nonempty rules insert `WordFormsFilter` before Russian Snowball in the default analyzer and
-attachment-name parts analyzer. Listed words are excluded from the Russian stop set before
-filtering, so user rules override stop words such as `человек`; unlisted stops stay unchanged.
-It preserves offsets and marks replacements as keywords;
-English and exact fields are unchanged. Query parsing and snippets use the reader's analyzer.
-
-Every commit, including closing the writer, carries user data `schema=6` (`MailIndex.SCHEMA`)
-and `wordForms=<hash>` for nonempty rules only. Without rules, the analyzer and commit data
-are unchanged. Opening an index with another/missing schema or a differing `wordForms` entry
-uses `OpenMode.CREATE`, rebuilding in place (both absent hashes count as equal).
-`openWriter(dir, true, forms)` always recreates it. Legacy writer/reader overloads use
-`WordForms.none()`.
+Every commit carries `schema=6` (`MailIndex.SCHEMA`). Readers and writers treat an absent
+or different schema and the legacy `wordForms` commit key as incompatible. This prevents
+mixing old custom stems with standard Lucene analysis. Writers rebuild incompatible indexes
+in place with `OpenMode.CREATE`. `openWriter(dir, true)` always recreates the index.
 No second generation is kept.
 The next `SyncRunner.restore` reconciles every missing entry from disk before network access:
 converted entries repeat local conversion without rewriting originals or metadata,

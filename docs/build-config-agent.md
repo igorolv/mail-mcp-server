@@ -8,7 +8,7 @@ output and exit codes; this file covers the implementation and the rules for age
   [connections.md](connections.md);
 - user-run commands, their output and exit codes: [commands.md](commands.md);
 - client registration and environment variables: [clients.md](clients.md);
-- word forms file format: [search.md](search.md#word-forms).
+- search syntax and analysis: [search.md](search.md).
 
 When you change behavior those documents describe, update them in the same change.
 
@@ -65,7 +65,6 @@ Bound from `mail-mcp.*` in `application.yml` into `config/MailMcpProperties`:
 |---|---|---|
 | `MAIL_MCP_DATA_DIR` | `%USERPROFILE%\.mail-mcp-server` | Root of local data: `<data-dir>\<connection>\`, `logs\` |
 | `MAIL_MCP_CONNECTIONS_FILE` | `<data-dir>\connections.json` | The connections file |
-| `MAIL_MCP_WORD_FORMS_FILE` | `<data-dir>\word-forms.txt` | Optional UTF-8 word groups, shared by all connections; missing/empty keeps ordinary analysis. Reloaded per text search and requested sync. |
 | `MAIL_MCP_REDACT_SECRETS` | `false` | Optional secret replacement in tool response text; restart to apply. CLI output and local data stay unfiltered. See `docs/redaction-agent.md`. |
 
 To add a setting: add a component to `MailMcpProperties` (or a nested record), a line under
@@ -119,28 +118,11 @@ shortened. In `mail-sync` it inherits the user's terminal and gets 5 minutes. A 
 a timeout, a program that cannot start or output that breaks the rules in `docs/connections.md`
 ends the run with the fixed message, never including the program's output.
 
-## Word forms and analysis
+## Search analysis
 
-The file format and the edit → analyze → reindex cycle are in `docs/search.md`, "Word forms".
-
-`MailMcpProperties.resolvedWordFormsFile()` resolves `MAIL_MCP_WORD_FORMS_FILE` (including
-leading `~`), or `<data-dir>/word-forms.txt`. The file is optional and never created automatically.
-`index/WordForms` reads UTF-8 with an optional BOM; each group needs two distinct words after
-lowercasing and `ё`→`е`; within-group repeats are allowed, cross-group repeats fail with both line
-numbers. The first word's Russian Snowball stem is used for every listed word. Explicitly listed
-words are excluded from the Russian stop set; unlisted stop words and English analysis stay
-unchanged.
-
-All three writer commands (`mail-sync`, `mail-reprocess`, `mail-reindex`) validate the file after
-argument checking and before opening the index, locating pandoc or constructing a connection.
-A missing/empty file uses ordinary analysis and does not add a `wordForms` commit entry.
-The commands pass the loaded snapshot to the writer; changes require a rebuild per connection.
-A requested sync also recreates an index with a different rule hash and restores from disk.
-
-`cli/MailAnalyzeCommand` dispatches before Spring, independently of connections, index,
-pandoc and network. Each argument is standard-tokenized and lowercased; every token prints its
-Russian body stem, rule source or stop-word status. File I/O errors print
-`RESULT: FAILED (local file error; details withheld)`.
+`cli/MailAnalyzeCommand` runs before Spring. It tokenizes and lowercases each argument,
+then uses the shared Russian body analyzer to show stems and stop words. It needs no
+configuration, index, pandoc or network access.
 
 ## User-run commands
 
@@ -173,7 +155,7 @@ Each run reads identity metadata only for new messages, in batches of at most 10
 MIME/body retrieval; read/star of known messages comes with the folder changes (Д29). Flag-only
 changes and reused moves increase no counter and preserve content, state/error and download time.
 
-Restoring an index rebuilt for an old schema or changed word forms prints progress every 1,000
+Rebuilding an incompatible index prints progress every 1,000
 messages, like `mail-reindex`; the MCP `sync` tool restores silently. Batch lines are cumulative;
 the result sums only completed folder lines, including folders deleted locally. Configuration
 and unexpected local details stay off stdout: the result line names only the exception class, and
@@ -202,9 +184,9 @@ It is checked after configuration/selection and before the Lucene writer is open
 
 The command processes sorted message keys with both metadata and `message.eml`, including
 previous conversion failures. Download failures without MIME and incomplete directories stay
-unchanged on disk; failed metadata-only catalog entries are retained if a rules change recreated
-the index, without increasing the processed counter. Old `body.md` and `attachments/` are
-replaced, metadata becomes converted/failed, and the index entry is replaced. Commit every 100
+unchanged on disk. Failed metadata-only entries remain indexed without increasing the
+processed counter. The command replaces extracted attachments, writes converted or failed
+metadata and replaces the indexed chunks. It commits every 100
 processed messages and at the end. Distinct failure reasons are printed in descending count order
 (ties by reason). Conversion uses one sandboxed pandoc process per HTML body, no retries or
 timeout; see `docs/mime-agent.md`. Pandoc-dependent tests use a shared availability helper and
@@ -214,16 +196,13 @@ skip when it is absent.
 
 `cli/MailReindexCommand` rebuilds one connection's index from local disk, without creating a
 source or contacting a mailbox. Gradle alternative: `.\gradlew.bat mailReindex --args="work"`.
-Pandoc must be on `PATH` and is checked before opening or recreating the index: messages still
-downloaded may need body conversion.
+Pandoc must be on `PATH` and is checked before opening or recreating the index.
 
-No sync or other writer may be running for the same connection. The command forces recreation
-in place, then calls `SyncRunner.restore`: converted messages load headers and saved body.md,
-downloaded messages are processed, failed messages get metadata only. Incomplete directories
-are removed. Originals and converted output remain unchanged for converted messages.
-The index commits every 100 entries and at the end, with commit data `schema=5` and
-`wordForms=<hash>` only when nonempty rules are active. Progress goes to the command's output
-only; server restoration stays silent. The result counts all indexed messages, including failed
+The command forces recreation in place, then calls `SyncRunner.restore`. Converted messages
+are rebuilt from originals without rewriting them or their metadata. Downloaded messages
+finish processing. Failed messages get metadata only. Incomplete directories are removed.
+The index commits every 100 entries and at the end. See [storage](storage-agent.md#lucene-catalog-and-reconciliation)
+for index compatibility. The result counts all indexed messages, including failed
 metadata entries.
 
 Old-schema indexes also recreate automatically when a writer opens during sync; until then,
