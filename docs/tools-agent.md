@@ -39,7 +39,7 @@ This is guidance only; no tool enforces it.
 | `getMessage` | Required `connection`, `key`, optional `chunk` | Indexed headers, body passage, attachment descriptors with counts and available paths. Invalid or unknown key is an error. |
 | `getThread` | Required `connection`, `key`; optional `offset`, `limit` | Local conversation cards across folders, ascending date (undated last), then key; exact total, offset and optional nextOffset. Offset defaults to 0; limit to 50, capped at 200. Invalid UUID or unknown connection is an error before opening the index. Missing index/anchor is an error. |
 | `getAttachment` | Required `connection`, `key`, `file`, optional `chunk` | Original path when available and indexed attachment passage. Unknown exact filename is an error. |
-| `search` | Required `connection`; optional `query`, `field`, `folder`, `offset`, `limit`, `since`, `until`, `from`, `mode` | Local cards with score and body or saved attachment snippet, sorted by score descending then key. Effective `mode` (`lexical` or `hybrid`) and `totalIsExact`; exact total for lexical, bounded 100-group total for hybrid. Offset and optional nextOffset. Query is at most 1,000 characters and may be omitted or blank only with a date bound or `from`. `from` must be one complete address. `mode` is `lexical` or `hybrid`; omitted chooses hybrid for a nonblank query on `any`/`body`/`attachmentText` when vectors are enabled, otherwise lexical. Offset defaults to 0; limit to 20, capped at 100. Unknown field/folder/mode or invalid explicit hybrid is an error. No index means zero hits. |
+| `search` | Required `connection`; optional `query`, `field`, `folder`, `offset`, `limit`, `since`, `until`, `from`, `mode` | Local cards with score and body or saved attachment snippet, sorted by score descending then key. Effective `mode` (`lexical` or `hybrid`) and `totalIsExact`; exact total for lexical, bounded group total for hybrid. Offset and optional nextOffset. Query is at most 1,000 characters and may be omitted or blank only with a date bound or `from`. `from` must be one complete address. `mode` is `lexical` or `hybrid`; omitted chooses hybrid for a nonblank query on `any`/`body`/`attachmentText` when vectors are enabled, otherwise lexical. Offset defaults to 0; limit to 20, capped at 100. Unknown field/folder/mode or invalid explicit hybrid is an error. No index means zero hits. |
 | `summarizeSenders` | Required `connection`; optional `groupBy`, `query`, `field`, `folder`, `since`, `until`, `offset`, `limit`, `from` | Totals for the complete match set (messages, withoutSender, undated, earliest, latest) and a page of sender rows sorted by messages descending, then sender. `groupBy` is `address` (default) or `domain`. Exact total of rows, offset and optional nextOffset. Query is at most 1,000 characters and may be omitted without a date bound. Offset defaults to 0; limit to 50, capped at 200. Unknown groupBy, field or folder, or a `from` that is not one complete address, is an error. No index means zero counts. |
 
 `ConnectionInfo.localDataAvailable` is `Files.isDirectory(connectionDir)`, not evidence of
@@ -185,13 +185,13 @@ hits and exact paging, including beyond 100 groups); explicit hybrid returns an 
 Reads never download or repair model files.
 
 Hybrid uses one committed reader snapshot. Its vector branch runs one `KnnFloatVectorQuery` with
-k=500 and direct filters on eligible CHUNK documents for source (`body`/`attachmentText` per field),
+configured k and direct filters on eligible CHUNK documents for source (`body`/`attachmentText` per field),
 folder, sender and date; there is no retry to fill pages. Each branch takes the best hit per owner,
-groups copies by stored identity and keeps at most 100 groups. Fusion uses reciprocal rank fusion
-by group identity (`1 / (20 + rank)` summed over present branches, one-based ranks), prefers the
+groups copies by stored identity and applies the configured branch limit. Fusion uses reciprocal rank fusion
+by group identity (`1 / (rrfK + rank)` summed over present branches, one-based ranks), prefers the
 winning passage with the larger contribution (lexical on ties), uses the only passage when one
-branch has none, and keeps owner, attachment and ordinal together. The final set is at most 100
-groups; `total` is its size before paging and `totalIsExact=false`. A vector-won passage renders
+branch has none, and keeps owner, attachment and ordinal together. The [configured final limit](clients.md#processing-settings)
+applies before paging. `total` is its size before paging and `totalIsExact=false`. A vector-won passage renders
 safe filtered context without invented highlights; a lexical-won passage keeps highlighting.
 Output filtering applies per chunk before shortening; keys, folder keys and lookup filenames stay
 unchanged. Hybrid never returns vectors or formatted model inputs.

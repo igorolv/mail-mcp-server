@@ -7,6 +7,7 @@ import mail.mcp.embedding.EmbeddingService;
 import mail.mcp.embedding.ModelUnavailableException;
 import mail.mcp.index.IndexLockedException;
 import mail.mcp.index.MailIndex;
+import mail.mcp.model.IndexingOptions;
 import mail.mcp.model.MessageState;
 import mail.mcp.store.MessageStore;
 import mail.mcp.sync.MessageProcessor;
@@ -25,7 +26,8 @@ import java.util.function.Supplier;
 
 /** User-run offline conversion of local MIME files; never constructs a mailbox connection. */
 public record MailReprocessCommand(ObjectFactory<ConnectionRegistry> registry, ObjectMapper mapper,
-                                   Supplier<Pandoc> pandocLocator, EmbeddingService embeddings) implements CliCommand {
+                                   Supplier<Pandoc> pandocLocator, EmbeddingService embeddings,
+                                   IndexingOptions options) implements CliCommand {
     public static final String MODE = "mail-reprocess";
     private static final Logger log = LoggerFactory.getLogger(MailReprocessCommand.class);
 
@@ -45,15 +47,15 @@ public record MailReprocessCommand(ObjectFactory<ConnectionRegistry> registry, O
             final Pandoc pandoc;
             try { pandoc = pandocLocator.get(); }
             catch (PandocException e) {
-                out.println("RESULT: FAILED (pandoc not found; install pandoc and put it on PATH)");
+                out.println("RESULT: FAILED (" + Pandoc.NOT_FOUND + ")");
                 return 2;
             }
             String version = embeddings.enabled() ? embeddings.vectorVersion() : null;
-            MailIndex.requireVectorVersion(selected.connectionDir(), version);
+            MailIndex.requireCompatible(selected.connectionDir(), version, options.maxChars());
             if (embeddings.enabled()) { embeddings.prepareIndexing(); }
-            try (var index = MailIndex.openWriter(selected.connectionDir(), false, version)) {
+            try (var index = MailIndex.openWriter(selected.connectionDir(), false, version, options.maxChars())) {
                 var store = new MessageStore(selected.connectionDir(), mapper);
-                var processor = new MessageProcessor(store, pandoc);
+                var processor = new MessageProcessor(store, pandoc, options);
                 var embeddingRun = embeddings.newIndexingRun();
                 for (String key : store.keys()) {
                     var meta = store.readMeta(key);
@@ -77,7 +79,7 @@ public record MailReprocessCommand(ObjectFactory<ConnectionRegistry> registry, O
                     count++;
                     if (processed.meta().state() == MessageState.CONVERTED) { converted++; }
                     else { failures.merge(processed.meta().error(), 1, Integer::sum); }
-                    if (count % 100 == 0) { index.commit(); }
+                    if (options.commitDue(count)) { index.commit(); }
                     if (count % 1_000 == 0) { out.println("  " + count + " messages processed"); }
                 }
                 index.commit();
@@ -89,7 +91,7 @@ public record MailReprocessCommand(ObjectFactory<ConnectionRegistry> registry, O
         } catch (ModelUnavailableException e) {
             out.println("RESULT: FAILED (" + e.getMessage() + ")");
             return 1;
-        } catch (MailIndex.VectorVersionMismatchException e) {
+        } catch (MailIndex.SettingsMismatchException e) {
             out.println("RESULT: FAILED (" + e.getMessage() + ")");
             return 1;
         } catch (IndexLockedException e) {

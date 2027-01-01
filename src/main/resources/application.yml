@@ -30,6 +30,27 @@ mail-mcp:
   # ONNX device: auto (CUDA then CPU fallback), cpu, cuda or cuda:<id>.
   onnx-device: ${MAIL_MCP_ONNX_DEVICE:auto}
 
+  search:
+    vector-candidates: 500
+    branch-groups: 100
+    fused-groups: 100
+    rrf-k: 20
+    semantic-snippet-chars: 300
+  chunking:
+    max-chars: 16000
+  indexing:
+    commit-interval: 100
+  sync:
+    max-message-size: 64MB
+    imap-fetch-size: 256KB
+  conversion:
+    pandoc-executable: pandoc
+    max-attachment-size: 20MB
+    max-xlsx-size: 5MB
+  model-download:
+    connect-timeout: 30s
+    request-timeout: 30m
+
 server:
   address: ${MAIL_MCP_HTTP_ADDRESS:127.0.0.1}
   port: ${MAIL_MCP_HTTP_PORT:8091}

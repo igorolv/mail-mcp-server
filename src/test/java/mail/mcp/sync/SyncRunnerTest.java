@@ -1,5 +1,6 @@
 package mail.mcp.sync;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.embedding.EmbeddingService;
 import mail.mcp.embedding.TestEmbeddings;
@@ -7,11 +8,11 @@ import mail.mcp.index.MailIndex;
 import mail.mcp.index.MailIndexReader;
 import mail.mcp.index.SearchField;
 import mail.mcp.model.DateRange;
-import mail.mcp.model.LocalFolder;
 import mail.mcp.model.FolderProgress;
-import mail.mcp.model.MessageState;
+import mail.mcp.model.LocalFolder;
 import mail.mcp.model.MessageFingerprint;
 import mail.mcp.model.MessageMeta;
+import mail.mcp.model.MessageState;
 import mail.mcp.model.SyncStatus;
 import mail.mcp.source.Downloaded;
 import mail.mcp.source.FolderChanges;
@@ -55,7 +56,7 @@ class SyncRunnerTest {
     }
 
     private MessageProcessor processor() {
-        return new MessageProcessor(store(), new mail.mcp.convert.Pandoc("pandoc"));
+        return new MessageProcessor(store(), new mail.mcp.convert.Pandoc("pandoc"), TestSettings.INDEXING);
     }
 
     private List<FolderProgress> run() {
@@ -726,7 +727,7 @@ class SyncRunnerTest {
         source.putFolder("inbox", "INBOX", "7", "1");
         List<FolderProgress> progress = new ArrayList<>();
         try (var index = MailIndex.openWriter(connectionDir)) {
-            new SyncRunner(store, index, source, new MessageProcessor(store, new mail.mcp.convert.Pandoc("pandoc")))
+            new SyncRunner(store, index, source, new MessageProcessor(store, new mail.mcp.convert.Pandoc("pandoc"), TestSettings.INDEXING))
                     .run(progress::add);
         }
         assertThat(progress).containsExactly(new FolderProgress("INBOX", 1, 0, 0, false, true));
@@ -1295,7 +1296,7 @@ class SyncRunnerTest {
             assertThat(reader.search("AttachmentBeta", SearchField.ATTACHMENT_TEXT, null, 0, 10).hits())
                     .extracting(hit -> hit.card().key()).containsExactly(first);
             var lexicalBranch = reader.hybrid("FirstBodyAlpha", SearchField.BODY, null, 0, 10, null,
-                    DateRange.parse(null, null), null, new float[] {1, 0, 0, 0});
+                    DateRange.parse(null, null), null, new float[] {1, 0, 0, 0}, TestSettings.DEFAULTS.search());
             assertThat(lexicalBranch.totalIsExact()).isFalse();
             assertThat(lexicalBranch.hits()).anySatisfy(hit -> {
                 assertThat(hit.card().key()).isEqualTo(first);

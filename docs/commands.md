@@ -34,7 +34,8 @@ Common rules:
 - `mail-sync`, `mail-reprocess` and `mail-reindex` change local data. Only one process at a time
   may write a connection's data, so they exit with code 5 while another command or an MCP server
   syncs the same connection. A running MCP server that is not syncing does not block them.
-- The same three need [pandoc](https://pandoc.org/installing.html) on `PATH` and check for it
+- The same three need [pandoc](https://pandoc.org/installing.html) on `PATH` or at the
+  [configured path](clients.md#processing-settings) and check for it
   before they open the index or the mailbox.
 - When local vectors are enabled (the default `user2-small`; see
   [client environment variables](clients.md#environment-variables)), the three indexing commands
@@ -101,8 +102,8 @@ tool:
 - The first run downloads the included folders and may take long: Exchange needs one request per
   message. Run the command again: with no new mail it ends with `0 downloaded`, and its time
   depends on the number of folders and changes, not on the size of the mailbox.
-- Folder lines are cumulative; `(in progress)` lines appear every batch of 100 messages. An IMAP
-  `UIDVALIDITY` change invalidates the folder's remote references, and its line ends with
+- Folder lines are cumulative. `(in progress)` lines appear at each intermediate commit
+  (every 100 messages by default). An IMAP `UIDVALIDITY` change invalidates the folder's remote references, and its line ends with
   `, folder reset`. Messages normally download again; Gmail can reuse saved messages with a
   unique matching provider identifier, preserving their keys and files.
 - `downloaded` counts new messages, `failed` messages that could not be downloaded or converted
@@ -208,7 +209,7 @@ RESULT: OK (1002 messages indexed)
 
 The `Embedded` line appears only when vectors are enabled. To vectorize an existing archive,
 run `mail-reindex <connection>`; conversion and publication reuse the normal per-message path and
-commit every 100 messages and at the end.
+commit at the [configured interval](clients.md#processing-settings) and at the end.
 
 ## mail-analyze
 

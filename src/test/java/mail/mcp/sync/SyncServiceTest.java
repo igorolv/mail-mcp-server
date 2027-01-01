@@ -1,13 +1,14 @@
 package mail.mcp.sync;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
+import mail.mcp.connections.AuthKind;
 import mail.mcp.connections.ConnectionDefinition;
 import mail.mcp.connections.ConnectionRegistry;
 import mail.mcp.connections.ConnectionType;
-import mail.mcp.connections.AuthKind;
 import mail.mcp.connections.MailConnection;
-import mail.mcp.connections.SecretUnavailableException;
 import mail.mcp.connections.Secret;
+import mail.mcp.connections.SecretUnavailableException;
 import mail.mcp.convert.Pandoc;
 import mail.mcp.convert.PandocException;
 import mail.mcp.index.MailIndex;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -47,13 +49,14 @@ class SyncServiceTest {
             @Override public void forget() { forgotten.incrementAndGet(); }
         };
         var definition = new ConnectionDefinition("local", null, ConnectionType.IMAP, AuthKind.APP_PASSWORD,
-                null, new ImapSettings("127.0.0.1", 993, true, AuthKind.APP_PASSWORD, "user", password, null), dir, null);
+                null, new ImapSettings("127.0.0.1", 993, true, AuthKind.APP_PASSWORD, "user", password, null,
+                Duration.ofSeconds(15), Duration.ofSeconds(120), Duration.ofSeconds(15)), dir, null);
         var registry = new ConnectionRegistry(List.of(definition), d -> new MailConnection(d, () -> {
             opened.incrementAndGet();
             return source.get();
         }));
         return new SyncService(registry, () -> { located.incrementAndGet(); return pandoc.get(); },
-                new JsonConfig().mailMcpObjectMapper());
+                new JsonConfig().mailMcpObjectMapper(), TestSettings.disabled(), TestSettings.INDEXING);
     }
 
     private void awaitDone(SyncService service) throws Exception {
@@ -125,7 +128,7 @@ class SyncServiceTest {
         assertThat(located).hasValue(1);
         // A successful explicit runner (the CLI path) clears the rejected status.
         try (var index = MailIndex.openWriter(dir)) {
-            new SyncRunner(store(), index, fake, new MessageProcessor(store(), new Pandoc("unused"))).run(p -> { });
+            new SyncRunner(store(), index, fake, new MessageProcessor(store(), new Pandoc("unused"), TestSettings.INDEXING)).run(p -> { });
         }
         assertThat(store().readSyncStatus().orElseThrow().signInRejected()).isFalse();
     }
@@ -155,7 +158,7 @@ class SyncServiceTest {
     @Test void missingPandocFailsBeforeTheIndex() {
         var service = service(() -> fake, () -> { throw new PandocException("missing"); });
         assertThatThrownBy(() -> service.start("local")).isInstanceOf(IllegalStateException.class)
-                .hasMessage("pandoc not found; install pandoc and put it on PATH");
+                .hasMessage("pandoc not found; check PATH or mail-mcp.conversion.pandoc-executable");
         assertThat(dir.resolve("index")).doesNotExist();
         assertThat(dir.resolve(MessageStore.SYNC_STATUS_FILE)).doesNotExist();
         assertThat(opened).hasValue(0);

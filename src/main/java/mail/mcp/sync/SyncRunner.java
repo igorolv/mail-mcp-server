@@ -1,41 +1,40 @@
 package mail.mcp.sync;
 
+import jakarta.mail.MessagingException;
 import mail.mcp.embedding.EmbeddingService;
 import mail.mcp.embedding.EmbeddingStats;
 import mail.mcp.index.IndexedObservation;
 import mail.mcp.index.MailIndex;
-import mail.mcp.model.LocalFolder;
+import mail.mcp.mime.MimeReader;
 import mail.mcp.model.FolderProgress;
-import mail.mcp.model.SyncStatus;
+import mail.mcp.model.LocalFolder;
+import mail.mcp.model.MessageFingerprint;
 import mail.mcp.model.MessageMeta;
 import mail.mcp.model.MessageState;
-import mail.mcp.model.MessageFingerprint;
+import mail.mcp.model.SyncStatus;
 import mail.mcp.source.FolderChanges;
 import mail.mcp.source.FolderGoneException;
-import mail.mcp.source.RemoteFolder;
-import mail.mcp.source.RemoteMessageInfo;
 import mail.mcp.source.MailSource;
 import mail.mcp.source.MessageUnavailableException;
-import mail.mcp.mime.MimeReader;
-import jakarta.mail.MessagingException;
+import mail.mcp.source.RemoteFolder;
+import mail.mcp.source.RemoteMessageInfo;
 import mail.mcp.store.MessageStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.math.BigInteger;
-import java.time.Instant;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
-import java.util.List;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.Set;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
@@ -166,7 +165,7 @@ public final class SyncRunner {
                 put(index, processed, embeddingRun);
             }
             count++;
-            if (count % 100 == 0) { index.commit(); }
+            if (processor.options().commitDue(count)) { index.commit(); }
             progress.accept(count);
         }
         index.commit();
@@ -356,7 +355,7 @@ public final class SyncRunner {
                 currentRefs.put(ref, key);
                 if (processed.meta().state() == MessageState.CONVERTED) { downloaded++; }
                 else { failed++; }
-                if ((downloaded + failed) % 100 == 0) {
+                if (processor.options().commitDue(downloaded + failed)) {
                     index.commit();
                     progress.accept(new FolderProgress(folder.path(), downloaded, failed, removed,
                             changes.reset(), false, changes.rescanned()));

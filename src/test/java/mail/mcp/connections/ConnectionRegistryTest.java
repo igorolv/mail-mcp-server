@@ -1,5 +1,6 @@
 package mail.mcp.connections;
 
+import mail.mcp.TestSettings;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
@@ -70,7 +71,7 @@ class ConnectionRegistryTest {
 
     @Test
     void standardFactoryRefusesUnusableConnections() {
-        MailConnectionFactory factory = MailConnectionFactory.standard();
+        MailConnectionFactory factory = MailConnectionFactory.standard(TestSettings.MAX_MIME, TestSettings.FETCH_SIZE);
 
         assertThatThrownBy(() -> factory.create(definition("broken", ConnectionType.EWS, "no 'url'")))
                 .isInstanceOf(IllegalArgumentException.class)

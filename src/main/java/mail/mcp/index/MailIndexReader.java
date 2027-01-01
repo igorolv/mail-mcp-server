@@ -63,10 +63,6 @@ public final class MailIndexReader implements AutoCloseable {
     private static final Set<String> CARD_FIELDS = Set.of("key", "ref", "date", "from", "subject", "attachmentNames", "state",
             "read", "flagged", "labels");
     private static final Set<String> VECTOR_COORDINATES = Set.of("owner", "source", "position", "ordinal");
-    private static final int VECTOR_CANDIDATES = 500;
-    private static final int BRANCH_GROUPS = 100;
-    private static final int FUSED_GROUPS = 100;
-    private static final int RRF_K = 20;
     private final FSDirectory directory;
     private final DirectoryReader reader;
     private final IndexSearcher searcher;
@@ -229,10 +225,11 @@ public final class MailIndexReader implements AutoCloseable {
 
     /**
      * Hybrid search: IT-33 lexical ranking and one filtered nearest-neighbor query meet by copy-group
-     * identity through reciprocal rank fusion. The final set is bounded to 100 groups.
+     * identity through reciprocal rank fusion. The final group limit applies before paging.
      */
     public SearchResults hybrid(String query, SearchField field, String folderKey, int offset, int limit,
-                                UnaryOperator<String> outputText, DateRange range, String from, float[] queryVector) {
+                                UnaryOperator<String> outputText, DateRange range, String from, float[] queryVector,
+                                HybridSearchOptions options) {
         if (offset < 0 || limit < 1) { throw new IllegalArgumentException("Invalid offset or limit"); }
         if (queryVector == null || queryVector.length == 0) {
             throw new IllegalArgumentException("A query vector is required");
@@ -242,7 +239,7 @@ public final class MailIndexReader implements AutoCloseable {
             var identities = new HashMap<String, Document>(matches.identities);
             var lexicalGroups = new ArrayList<BranchGroup>();
             for (var group : matches.groups) {
-                if (lexicalGroups.size() >= BRANCH_GROUPS) { break; }
+                if (lexicalGroups.size() >= options.branchGroups()) { break; }
                 String representative = group.getFirst();
                 Winner winner = matches.winners.get(representative);
                 Document identityDoc = matches.identities.get(representative);
@@ -250,7 +247,7 @@ public final class MailIndexReader implements AutoCloseable {
                         representative, new OwnerWinner(winner.hit.doc, representative, winner.hit.score,
                         winner.position, winner.ordinal)));
             }
-            var vectorGroups = vectorGroups(queryVector, field, folderKey, range, from, identities);
+            var vectorGroups = vectorGroups(queryVector, field, folderKey, range, from, identities, options);
             var combined = new LinkedHashMap<Object, MutableGroup>();
             var lexicalRanks = new HashMap<Object, Integer>();
             var vectorRanks = new HashMap<Object, Integer>();
@@ -276,16 +273,14 @@ public final class MailIndexReader implements AutoCloseable {
                 BranchGroup vector = vectorByIdentity.get(identity);
                 Integer lexRank = lexicalRanks.get(identity);
                 Integer vecRank = vectorRanks.get(identity);
-                double score = (lexRank == null ? 0 : 1.0 / (RRF_K + lexRank))
-                        + (vecRank == null ? 0 : 1.0 / (RRF_K + vecRank));
+                double score = (lexRank == null ? 0 : options.contribution(lexRank))
+                        + (vecRank == null ? 0 : options.contribution(vecRank));
                 boolean lexPassage = lexical != null && lexical.winner().ordinal() >= 0;
                 boolean vecPassage = vector != null && vector.winner().ordinal() >= 0;
                 BranchGroup chosen;
                 boolean lexicalChosen;
                 if (lexPassage && vecPassage) {
-                    double lexContribution = 1.0 / (RRF_K + lexRank);
-                    double vecContribution = 1.0 / (RRF_K + vecRank);
-                    if (lexContribution >= vecContribution) { chosen = lexical; lexicalChosen = true; }
+                    if (lexRank <= vecRank) { chosen = lexical; lexicalChosen = true; }
                     else { chosen = vector; lexicalChosen = false; }
                 } else if (lexPassage) { chosen = lexical; lexicalChosen = true; }
                 else if (vecPassage) { chosen = vector; lexicalChosen = false; }
@@ -296,7 +291,7 @@ public final class MailIndexReader implements AutoCloseable {
             }
             fused.sort(Comparator.comparingDouble((Fused item) -> item.score()).reversed()
                     .thenComparing(Fused::representative));
-            int total = Math.min(FUSED_GROUPS, fused.size());
+            int total = Math.min(options.fusedGroups(), fused.size());
             if (offset >= total) { return new SearchResults(total, List.of(), "hybrid", false); }
             int end = (int) Math.min(total, (long) offset + limit);
             var snippets = new SearchSnippets(matches.parsed, outputText, analyzer);
@@ -314,7 +309,7 @@ public final class MailIndexReader implements AutoCloseable {
                 String source = passage.get("source");
                 String snippet = item.lexicalChosen()
                         ? snippets.render(source, passage.get(source))
-                        : snippets.context(passage.get(source));
+                        : snippets.context(passage.get(source), options.semanticSnippetChars());
                 String file = passage.get("file");
                 String name = file == null ? null
                         : MailIndex.catalog(doc).message().attachments().get(item.winner().position()).name();
@@ -341,10 +336,11 @@ public final class MailIndexReader implements AutoCloseable {
     }
 
     private List<BranchGroup> vectorGroups(float[] queryVector, SearchField field, String folderKey, DateRange range,
-                                           String from, Map<String, Document> identities) throws IOException {
+                                           String from, Map<String, Document> identities,
+                                           HybridSearchOptions options) throws IOException {
         Query filter = chunkFilter(field, folderKey, range, from);
-        Query nearest = new KnnFloatVectorQuery(MailIndex.VECTOR_FIELD, queryVector, VECTOR_CANDIDATES, filter);
-        TopDocs top = searcher.search(nearest, VECTOR_CANDIDATES);
+        Query nearest = new KnnFloatVectorQuery(MailIndex.VECTOR_FIELD, queryVector, options.vectorCandidates(), filter);
+        TopDocs top = searcher.search(nearest, options.vectorCandidates());
         var best = new HashMap<String, OwnerWinner>();
         var fields = searcher.storedFields();
         for (ScoreDoc hit : top.scoreDocs) {
@@ -375,7 +371,7 @@ public final class MailIndexReader implements AutoCloseable {
             Object identity = groupIdentity(winner.key(), identityDoc);
             MutableGroup group = grouped.get(identity);
             if (group == null) {
-                if (grouped.size() >= BRANCH_GROUPS) { continue; }
+                if (grouped.size() >= options.branchGroups()) { continue; }
                 group = new MutableGroup(identity, new LinkedHashSet<>(), winner.key(), winner);
                 grouped.put(identity, group);
             }

@@ -1,5 +1,6 @@
 package mail.mcp.index;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.convert.Pandoc;
 import mail.mcp.model.LocalFolder;
@@ -22,8 +23,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static mail.mcp.convert.PandocTest.pandocAvailable;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class SearchControlSetTest {
@@ -34,7 +35,7 @@ class SearchControlSetTest {
         var mapper = new JsonConfig().mailMcpObjectMapper();
         var store = new MessageStore(dir, mapper);
         store.saveFolders(List.of(new LocalFolder("f1", "INBOX", "INBOX", "7")));
-        var processor = new MessageProcessor(store, Pandoc.locate());
+        var processor = new MessageProcessor(store, Pandoc.locate("pandoc"), TestSettings.INDEXING);
         Map<String, String> ids = new HashMap<>();
         var corpus = mapper.readTree(Path.of("testdata/search/corpus.json").toFile()).get("messages");
         assertThat(corpus.size()).isEqualTo(48);

@@ -8,21 +8,22 @@ import java.util.List;
 
 /** A sandboxed pandoc process per document conversion; no timeout or retries. */
 public final class Pandoc {
+    public static final String NOT_FOUND = "pandoc not found; check PATH or mail-mcp.conversion.pandoc-executable";
     private final String executable;
 
     public Pandoc(String executable) { this.executable = executable; }
 
-    /** Checks that pandoc is on PATH before any sync work starts. */
-    public static Pandoc locate() {
+    /** Checks the configured pandoc executable before any sync work starts. */
+    public static Pandoc locate(String executable) {
         try {
-            var process = new ProcessBuilder("pandoc", "--version")
+            var process = new ProcessBuilder(executable, "--version")
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
             process.getOutputStream().close();
-            if (process.waitFor() == 0) { return new Pandoc("pandoc"); }
+            if (process.waitFor() == 0) { return new Pandoc(executable); }
         } catch (IOException e) { /* fixed message below */ }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-        throw new PandocException("pandoc not found on PATH");
+        throw new PandocException(NOT_FOUND);
     }
 
     public String htmlToMarkdown(String html) { return toMarkdown(html, "html"); }

@@ -1,5 +1,6 @@
 package mail.mcp.embedding;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.MailMcpProperties;
 
 import java.io.IOException;
@@ -37,11 +38,11 @@ public final class TestEmbeddings {
     }
 
     public static MailMcpProperties properties(Path dataDir, String modelId) {
-        return new MailMcpProperties(dataDir.toString(), null, false, modelId, "cpu");
+        return TestSettings.properties(dataDir.toString(), modelId, "cpu");
     }
 
     public static MailMcpProperties properties(Path dataDir, String modelId, String device) {
-        return new MailMcpProperties(dataDir.toString(), null, false, modelId, device);
+        return TestSettings.properties(dataDir.toString(), modelId, device);
     }
 
     public static EmbeddingService create(MailMcpProperties properties, EmbeddingService.BackendLoader loader) {

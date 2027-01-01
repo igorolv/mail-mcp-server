@@ -1,10 +1,10 @@
 package mail.mcp.cli;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.config.MailMcpProperties;
 import mail.mcp.convert.Pandoc;
 import mail.mcp.convert.PandocException;
-import mail.mcp.embedding.EmbeddingService;
 import mail.mcp.index.MailIndex;
 import mail.mcp.model.MessageMeta;
 import mail.mcp.model.MessageState;
@@ -37,12 +37,12 @@ class MailReprocessCommandTest {
     }
 
     private MailMcpProperties properties() {
-        return new MailMcpProperties(temp.toString(), null, false, "none", "cpu");
+        return TestSettings.properties(temp.toString(), "none", "cpu");
     }
 
     private int run(Supplier<Pandoc> locator, String... args) {
         return new MailReprocessCommand(CliFixtures.registry(properties()), CliFixtures.MAPPER,
-                locator, EmbeddingService.disabled()).run(args,
+                locator, TestSettings.disabled(), TestSettings.INDEXING).run(args,
                 new PrintStream(output, true, StandardCharsets.UTF_8));
     }
 
@@ -67,7 +67,7 @@ class MailReprocessCommandTest {
     @Test void missingPandocStopsBeforeTheIndex() throws Exception {
         configuration();
         assertThat(run(() -> { throw new PandocException("pandoc not found on PATH"); }, "test")).isEqualTo(2);
-        assertThat(output()).contains("RESULT: FAILED (pandoc not found; install pandoc and put it on PATH)");
+        assertThat(output()).contains("RESULT: FAILED (pandoc not found; check PATH or mail-mcp.conversion.pandoc-executable)");
         assertThat(temp.resolve("test/index")).doesNotExist();
     }
 

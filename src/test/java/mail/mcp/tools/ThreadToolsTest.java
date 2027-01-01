@@ -1,5 +1,6 @@
 package mail.mcp.tools;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.connections.AuthKind;
 import mail.mcp.connections.ConnectionDefinition;
@@ -75,7 +76,7 @@ class ThreadToolsTest {
     private void put(MailIndex writer, String key, String folder) {
         writer.put(new MessageMeta(key, folder, "INBOX", key, 0, null, Instant.now(), MessageState.CONVERTED, null),
                 new MailMessage("Subject", null, null, null, null, "<shared@example.com>", null, null, null),
-                mail.mcp.convert.MarkdownChunker.split(null, "Unread body"));
+                mail.mcp.convert.MarkdownChunker.split(null, "Unread body", TestSettings.CHUNK_SIZE));
     }
 
     @Test void threadCardsCarryLabels() {
@@ -85,7 +86,7 @@ class ThreadToolsTest {
             writer.put(new MessageMeta(key, "f1", "INBOX", key, 0, null, Instant.now(), MessageState.CONVERTED,
                             null, null, null, null, "900", List.of("Inbox", "Starred")),
                     new MailMessage("Subject", null, null, null, null, "<shared@example.com>", null, null, null),
-                    mail.mcp.convert.MarkdownChunker.split(null, "Body"));
+                    mail.mcp.convert.MarkdownChunker.split(null, "Body", TestSettings.CHUNK_SIZE));
             writer.commit();
         }
         var card = tools.getThread("local", key, null, null).messages().getFirst();

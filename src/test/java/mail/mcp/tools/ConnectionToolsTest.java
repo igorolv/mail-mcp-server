@@ -1,9 +1,9 @@
 package mail.mcp.tools;
 
+import mail.mcp.TestSettings;
 import mail.mcp.api.ConnectionInfo;
 import mail.mcp.api.ListConnectionsResult;
 import mail.mcp.config.JsonConfig;
-import mail.mcp.config.MailMcpProperties;
 import mail.mcp.connections.ConnectionRegistry;
 import mail.mcp.connections.ConnectionsLoader;
 import mail.mcp.connections.MailConnection;
@@ -34,7 +34,7 @@ class ConnectionToolsTest {
                 """);
         Files.createDirectories(dataDir.resolve("work"));
         ConnectionRegistry registry = new ConnectionRegistry(
-                ConnectionsLoader.load(new MailMcpProperties(dataDir.toString(), null), MAPPER,
+                ConnectionsLoader.load(TestSettings.properties(dataDir.toString(), null), MAPPER,
                         Map.of("WORK_PASSWORD", "work-secret")::get),
                 d -> new MailConnection(d, null));
 
@@ -53,7 +53,7 @@ class ConnectionToolsTest {
     @Test
     void emptyConfigurationGivesAnEmptyList(@TempDir Path dataDir) {
         ConnectionRegistry registry = new ConnectionRegistry(
-                ConnectionsLoader.load(new MailMcpProperties(dataDir.toString(), null), MAPPER, k -> null),
+                ConnectionsLoader.load(TestSettings.properties(dataDir.toString(), null), MAPPER, k -> null),
                 d -> new MailConnection(d, null));
 
         assertThat(new ConnectionTools(registry).listConnections().connections()).isEmpty();

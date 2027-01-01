@@ -133,8 +133,8 @@ Principles and data flow. Details are in the engineering documents (section 3.3)
    an outdated password can quickly lock a domain account.
 7. **Pandoc is required** for sync, reprocessing and reindexing (which can finish processing
    `downloaded` messages). Read tools work without it.
-8. **Simpler is better.** Thresholds: messages up to 64 MiB; attachments for text conversion up
-   to 20 MiB, XLSX up to 5 MiB inclusive; tool responses are paged. Disk space is not a constraint.
+8. **Simpler is better.** [Default thresholds](clients.md#processing-settings) apply to message
+   downloads and attachment text conversion. Tool responses are paged. Disk space is not a constraint.
    What requires a user decision: [decisions.md, section 1](decisions.md#1-what-requires-a-user-decision).
 
 ### 3.2. Data flow

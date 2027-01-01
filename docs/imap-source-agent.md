@@ -23,8 +23,9 @@ lifecycle are in `docs/gmail-oauth-agent.md`. Angus objects stay private.
 - Production uses implicit TLS (`imaps`), certificate chain validation and
   `mail.imaps.ssl.checkserveridentity=true`. No trust-all setting, plain connection or StartTLS
   fallback is available in production. The package-local plain transport is only for fake-server tests.
-- Properties consistently use the `mail.imaps.*` prefix: connect/write timeouts 15 s, read timeout
-  120 s, partial fetch blocks 256 KiB, PEEK true, one pooled connection, no separate store socket.
+- Properties consistently use the `mail.imaps.*` prefix: [connection timeouts](connections.md)
+  converted from seconds to milliseconds, [fetch size](clients.md#processing-settings) in bytes,
+  PEEK true, one pooled connection, no separate store socket.
   The larger fixed block reduces sequential round trips on high-latency connections; partial
   streaming and the existing declared-size and actual-byte checks remain in place.
 - Angus chooses the first supported mechanism from PLAIN/LOGIN; otherwise it uses the IMAP LOGIN

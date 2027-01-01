@@ -100,7 +100,7 @@ The agent picks the tools itself; these are the chains it usually follows.
 ## Quickstart
 
 **1. Install** JDK 25 and [pandoc 3.x](https://pandoc.org/installing.html). Pandoc is required
-and must be on `PATH`. Check in a new terminal:
+on `PATH` or at the [configured path](docs/clients.md#processing-settings). Check in a new terminal:
 
 ```powershell
 java -version

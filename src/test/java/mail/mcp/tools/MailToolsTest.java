@@ -1,5 +1,6 @@
 package mail.mcp.tools;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.connections.AuthKind;
 import mail.mcp.connections.ConnectionDefinition;
@@ -22,6 +23,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 
+import static mail.mcp.TestSettings.INDEXING;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -37,7 +39,7 @@ class MailToolsTest {
         var definition = new ConnectionDefinition("local", null, ConnectionType.IMAP, AuthKind.APP_PASSWORD,
                 null, null, dir, null);
         var registry = new ConnectionRegistry(List.of(definition), d -> { throw new AssertionError("no source"); });
-        var service = new SyncService(registry, () -> { throw new AssertionError("no pandoc"); }, mapper);
+        var service = new SyncService(registry, () -> { throw new AssertionError("no pandoc"); }, mapper, TestSettings.disabled(), INDEXING);
         tools = new MailTools(registry, service, mapper);
         store.saveFolders(List.of(new LocalFolder("f1", "INBOX", "INBOX", "7"),
                 new LocalFolder("f2", "Archive", "Archive", null)));
@@ -47,7 +49,7 @@ class MailToolsTest {
                 Files.copy(Path.of("testdata/mime", fixture), store.createMessageDir(key).resolve(MessageStore.MESSAGE_FILE));
                 var meta = new MessageMeta(key, "f1", "INBOX", fixture, 0, null, Instant.now(), MessageState.DOWNLOADED, null);
                 store.writeMeta(meta);
-                var processed = new MessageProcessor(store, new Pandoc("unused")).process(meta);
+                var processed = new MessageProcessor(store, new Pandoc("unused"), INDEXING).process(meta);
                 assertThat(processed.meta().state()).isEqualTo(MessageState.CONVERTED);
                 index.put(processed.meta(), processed.message(), processed.chunks());
             }
@@ -70,11 +72,11 @@ class MailToolsTest {
     @Test void readsChunksAndPreservesOriginalPaths() throws Exception {
         String key = keys.getFirst();
         var meta = store.readMeta(key).orElseThrow();
-        var message = new MessageProcessor(store, new Pandoc("unused")).load(meta).message();
+        var message = new MessageProcessor(store, new Pandoc("unused"), INDEXING).load(meta).message();
         String file = message.attachments().getFirst().file();
         String expected = "Attachment text 😀 конец ".repeat(1700);
-        var chunks = new java.util.ArrayList<>(mail.mcp.convert.MarkdownChunker.split(null, expected));
-        chunks.addAll(mail.mcp.convert.MarkdownChunker.split(file, expected));
+        var chunks = new java.util.ArrayList<>(mail.mcp.convert.MarkdownChunker.split(null, expected, TestSettings.CHUNK_SIZE));
+        chunks.addAll(mail.mcp.convert.MarkdownChunker.split(file, expected, TestSettings.CHUNK_SIZE));
         try (var index = MailIndex.openWriter(dir)) { index.put(meta, message, chunks); }
         var body = new StringBuilder();
         var text = new StringBuilder();
@@ -145,7 +147,7 @@ class MailToolsTest {
                 "Content-Type: application/zip\r\nContent-Disposition: attachment; filename=archive.zip\r\n"
                         + "Content-Transfer-Encoding: base64\r\n\r\n"
                         + java.util.Base64.getEncoder().encodeToString(bytes.toByteArray()));
-        publish(new MessageProcessor(store, new Pandoc("unused")).process(store.readMeta(key).orElseThrow()));
+        publish(new MessageProcessor(store, new Pandoc("unused"), INDEXING).process(store.readMeta(key).orElseThrow()));
         return key;
     }
 
@@ -189,7 +191,7 @@ class MailToolsTest {
             var directory = store.messageDir(key);
             Files.copy(mail.mcp.OutlookFixtures.fixture(id), directory.resolve(MessageStore.MESSAGE_FILE),
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            var processed = new MessageProcessor(store, new Pandoc("pandoc")).process(store.readMeta(key).orElseThrow());
+            var processed = new MessageProcessor(store, new Pandoc("pandoc"), INDEXING).process(store.readMeta(key).orElseThrow());
             publish(processed);
             var result = tools.getMessage("local", key, null);
             assertThat(result.attachments()).hasSize(id.equals("M09") ? 4 : 2);
@@ -216,7 +218,7 @@ class MailToolsTest {
         String key = keys.getFirst();
         var directory = store.messageDir(key);
         Files.write(directory.resolve(MessageStore.MESSAGE_FILE), mail.mcp.LegacyOfficeFixtures.message());
-        publish(new MessageProcessor(store, new Pandoc("unused")).process(store.readMeta(key).orElseThrow()));
+        publish(new MessageProcessor(store, new Pandoc("unused"), INDEXING).process(store.readMeta(key).orElseThrow()));
         var message = tools.getMessage("local", key, null);
         assertThat(message.state()).isEqualTo("converted");
         assertThat(message.attachments()).hasSize(4);
@@ -336,7 +338,7 @@ class MailToolsTest {
                     original.sha256(), original.downloadedAt(), original.state(), original.error(), original.fingerprint(), value, value);
             store.writeMeta(meta);
             try (var index = MailIndex.openWriter(dir)) {
-                var loaded = new MessageProcessor(store, new Pandoc("unused")).load(meta);
+                var loaded = new MessageProcessor(store, new Pandoc("unused"), INDEXING).load(meta);
                 index.put(meta, loaded.message(), loaded.chunks());
                 index.commit();
                 var card = tools.listMessages("local", "f1", null, null).messages().stream()

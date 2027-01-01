@@ -37,8 +37,9 @@ public record ConnectionsFile(
  * @param windowsCredential    target name of a generic Windows Credential Manager entry that holds
  *                             the password, instead of {@code password}; see {@link WindowsCredential}
      * @param domain               EWS NTLM domain; leave out for a bare login
-     * @param connectTimeoutSeconds EWS connect timeout, 15 by default
-     * @param readTimeoutSeconds   EWS read timeout, 120 by default
+     * @param connectTimeoutSeconds Connect timeout, 15 by default
+     * @param readTimeoutSeconds   Read timeout, 120 by default
+     * @param writeTimeoutSeconds  IMAP write timeout, 15 by default
      * @param oauthClientFile      Google Desktop client JSON path, required for Gmail OAuth2
      */
     public record Entry(
@@ -56,6 +57,7 @@ public record ConnectionsFile(
             String domain,
             Integer connectTimeoutSeconds,
             Integer readTimeoutSeconds,
+            Integer writeTimeoutSeconds,
             String oauthClientFile
     ) {
     }

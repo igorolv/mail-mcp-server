@@ -2,9 +2,10 @@ package mail.mcp.source.ews;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import mail.mcp.TestSettings;
 import mail.mcp.connections.AuthKind;
-import mail.mcp.connections.SecretUnavailableException;
 import mail.mcp.connections.Secret;
+import mail.mcp.connections.SecretUnavailableException;
 import org.apache.hc.client5.http.auth.AuthSchemeFactory;
 import org.apache.hc.client5.http.auth.Credentials;
 import org.apache.hc.client5.http.auth.NTCredentials;
@@ -35,6 +36,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static mail.mcp.TestSettings.MAX_MIME;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -131,7 +133,7 @@ class HttpClient5EwsTransportTest {
 
         EwsFolder inbox;
         int requestCount;
-        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settings(AuthKind.NTLM, null)))) {
+        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settings(AuthKind.NTLM, null)), MAX_MIME)) {
             inbox = client.getFolder(DistinguishedFolder.INBOX);
             requestCount = client.requestCount();
         }
@@ -161,7 +163,7 @@ class HttpClient5EwsTransportTest {
             return "not-a-real-password";
         };
 
-        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settingsWith(secret)))) {
+        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settingsWith(secret)), MAX_MIME)) {
             assertThat(asked).as("opening a session runs no password command").hasValue(0);
             client.getFolder(DistinguishedFolder.INBOX);
             client.getFolder(DistinguishedFolder.INBOX);
@@ -176,7 +178,7 @@ class HttpClient5EwsTransportTest {
             throw new SecretUnavailableException("work", "exited with code 1");
         };
 
-        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settingsWith(secret)))) {
+        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settingsWith(secret)), MAX_MIME)) {
             assertThatThrownBy(() -> client.getFolder(DistinguishedFolder.INBOX))
                     .isInstanceOf(SecretUnavailableException.class);
         }
@@ -188,7 +190,7 @@ class HttpClient5EwsTransportTest {
     void rejectedSignInIsReportedOnceAndNotRetried() {
         finalStatus = 401;
 
-        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settings(AuthKind.NTLM, null)))) {
+        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settings(AuthKind.NTLM, null)), MAX_MIME)) {
             assertThatThrownBy(() -> client.getFolder(DistinguishedFolder.INBOX))
                     .isInstanceOf(EwsAuthenticationException.class)
                     .hasMessageContaining("rejected the credentials")
@@ -207,7 +209,7 @@ class HttpClient5EwsTransportTest {
     void serverWithoutNtlmGetsNoCredentialsAtAll() {
         offerNtlm = false;
 
-        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settings(AuthKind.NTLM, null)))) {
+        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settings(AuthKind.NTLM, null)), MAX_MIME)) {
             assertThatThrownBy(() -> client.getFolder(DistinguishedFolder.INBOX))
                     .isInstanceOf(EwsAuthenticationException.class)
                     .hasMessageContaining("no credentials were sent")
@@ -224,7 +226,7 @@ class HttpClient5EwsTransportTest {
         finalStatus = 500;
         finalBody = EwsResponseReaderTest.fixtureBytes("fault-server-busy.xml");
 
-        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settings(AuthKind.NTLM, null)))) {
+        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settings(AuthKind.NTLM, null)), MAX_MIME)) {
             assertThatThrownBy(() -> client.getFolder(DistinguishedFolder.INBOX))
                     .isInstanceOf(EwsSoapFaultException.class)
                     .hasMessageContaining("ErrorServerBusy");
@@ -236,7 +238,7 @@ class HttpClient5EwsTransportTest {
         finalStatus = 503;
         finalBody = "busy".getBytes(StandardCharsets.UTF_8);
 
-        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settings(AuthKind.NTLM, null)))) {
+        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settings(AuthKind.NTLM, null)), MAX_MIME)) {
             assertThatThrownBy(() -> client.getFolder(DistinguishedFolder.INBOX))
                     .isInstanceOf(EwsHttpException.class)
                     .extracting(e -> ((EwsHttpException) e).status())
@@ -250,7 +252,7 @@ class HttpClient5EwsTransportTest {
         Path target = dir.resolve("work").resolve("messages").resolve("message.eml");
 
         EwsMimeItem mime;
-        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settings(AuthKind.NTLM, null)))) {
+        try (EwsClient client = new EwsClient(new HttpClient5EwsTransport(settings(AuthKind.NTLM, null)), MAX_MIME)) {
             mime = client.getItemMime("AAMkAD-synthetic-item-1=", target);
         }
 

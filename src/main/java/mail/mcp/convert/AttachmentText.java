@@ -4,6 +4,7 @@ import jakarta.mail.MessagingException;
 import mail.mcp.mime.MimeReader;
 import mail.mcp.model.Address;
 import mail.mcp.model.AttachmentInfo;
+import mail.mcp.model.IndexingOptions;
 import org.apache.poi.hmef.HMEFMessage;
 import org.apache.poi.hsmf.MAPIMessage;
 import org.apache.poi.hsmf.datatypes.MAPIProperty;
@@ -24,17 +25,16 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
-/** Best-effort text conversion up to 20 MiB, except XLSX up to 5 MiB. */
+/** Best-effort text conversion within the configured file size limits. */
 public final class AttachmentText {
     private static final Logger log = LoggerFactory.getLogger(AttachmentText.class);
-    private static final long MAX_SIZE = 20L * 1024 * 1024;
-    private static final long MAX_XLSX_SIZE = 5L * 1024 * 1024;
 
     private AttachmentText() { }
 
-    public static Optional<String> toMarkdown(Path file, AttachmentInfo info, Pandoc pandoc) {
+    public static Optional<String> toMarkdown(Path file, AttachmentInfo info, Pandoc pandoc,
+                                              IndexingOptions options) {
         try {
-            if (Files.size(file) > MAX_SIZE) { return Optional.empty(); }
+            if (Files.size(file) > options.maxAttachmentBytes()) { return Optional.empty(); }
             String name = (info.name() == null ? info.file() : info.name()).replace('\\', '/');
             name = name.substring(name.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
             String type = info.contentType().toLowerCase(Locale.ROOT);
@@ -69,7 +69,7 @@ public final class AttachmentText {
                 };
             };
             if (format == null) { return Optional.empty(); }
-            if (format.equals("xlsx") && Files.size(file) > MAX_XLSX_SIZE) { return Optional.empty(); }
+            if (format.equals("xlsx") && Files.size(file) > options.maxXlsxBytes()) { return Optional.empty(); }
             String text = switch (format) {
                 case "docx", "odt", "rtf", "epub" -> pandoc.toMarkdown(file, format);
                 case "html", "csv", "txt" -> {

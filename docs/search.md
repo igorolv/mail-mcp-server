@@ -50,7 +50,8 @@ Search runs on the local Lucene index of one connection; it never contacts the m
 - **Hybrid:** one BM25 branch and one local vector branch over one committed snapshot of the index.
   Source, folder, sender and date filters apply directly to eligible chunks in the vector branch;
   the lexical branch is never restricted to chunks with vectors, so metadata-only matches remain
-  eligible. Each branch takes the best hit per owner, groups matching copies, and keeps up to 100
+  eligible. With the [default settings](clients.md#processing-settings), each branch takes the best
+  hit per owner, groups matching copies, and keeps up to 100
   groups. The branches are fused by copy-group identity with reciprocal rank fusion
   (`1 / (20 + rank)` summed over present branches). The result keeps at most 100 groups; `total` is
   the bounded set size before paging and `totalIsExact` is `false`.
@@ -94,7 +95,7 @@ date-only results when `query` is omitted.
   lists that sender's messages, newest first, as a date-only search does.
 
 Attachment text exists for PDF, DOCX, DOC, XLSX, XLS, PPTX, PPT, ODT, RTF, EPUB, HTML, CSV,
-plain text, attached `.eml` and `.msg` messages and `winmail.dat` (TNEF), up to 20 MiB per file
+plain text, attached `.eml` and `.msg` messages and `winmail.dat` (TNEF), by default up to 20 MiB per file
 (XLSX up to 5 MiB). Images are not recognized; encrypted or damaged documents have no text.
 
 ## Dates
@@ -145,7 +146,7 @@ Open that passage directly with `getAttachment` and these arguments.
 For a body hit, use `getMessage` with the same connection, key and chunk. Each source starts at
 `chunk` 0 (the default). Both tools return `chunk`, `totalChunks`, optional `breadcrumb` and
 `nextChunk` when more text follows. To save a body, start at 0, follow `nextChunk` and concatenate
-`body` values without separators. Use `text` for an attachment. Chunks contain up to 16,000 UTF-16
+`body` values without separators. Use `text` for an attachment. By default, chunks contain up to 16,000 UTF-16
 code units before optional filtering. A secret split across chunks can escape detection.
 
 `getMessage` repeats headers and ordered attachment descriptors with their own `totalChunks`.
@@ -246,7 +247,7 @@ For example, `договор` and `договоры` share a stem. Use
 - The stemmer sometimes joins different names (`Тестову` matches `Тестова`).
 - The agent should retry with other forms, synonyms or the other language before concluding that
   a message does not exist; the `search` tool description tells it so.
-- Hybrid search returns at most 100 message groups and requests a fixed nearest-neighbor candidate
+- By default, hybrid search returns at most 100 groups and requests a bounded nearest-neighbor candidate
   list; a very large single message can crowd other messages out of the vector branch. Hybrid
   totals are bounded, not exact. A nearest neighbor need not be relevant.
 - Synthetic search quality and accepted limitations are recorded in

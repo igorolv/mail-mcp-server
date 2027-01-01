@@ -20,6 +20,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.UnaryOperator;
@@ -52,8 +53,8 @@ public final class ConnectionsLoader {
     private static final List<String> ENTRY_KEYS = Arrays.stream(ConnectionsFile.Entry.class.getRecordComponents())
             .map(component -> component.getName())
             .toList();
-    private static final Set<String> EWS_ONLY_KEYS = Set.of("url", "domain", "connectTimeoutSeconds", "readTimeoutSeconds");
-    private static final Set<String> IMAP_ONLY_KEYS = Set.of("host", "port", "tls", "oauthClientFile");
+    private static final Set<String> EWS_ONLY_KEYS = Set.of("url", "domain");
+    private static final Set<String> IMAP_ONLY_KEYS = Set.of("host", "port", "tls", "oauthClientFile", "writeTimeoutSeconds");
 
     private ConnectionsLoader() {
     }
@@ -227,16 +228,22 @@ public final class ConnectionsLoader {
             }
         }
 
+        if (!positiveOrNull(entry.connectTimeoutSeconds()) || !positiveOrNull(entry.readTimeoutSeconds())
+                || (type == ConnectionType.IMAP && !positiveOrNull(entry.writeTimeoutSeconds()))) {
+            return common.unusable(type, auth, "timeouts must be positive numbers of seconds");
+        }
+        Duration connect = Duration.ofSeconds(Objects.requireNonNullElse(entry.connectTimeoutSeconds(), 15));
+        Duration read = Duration.ofSeconds(Objects.requireNonNullElse(entry.readTimeoutSeconds(), 120));
         return switch (type) {
-            case EWS -> defineEws(common, auth, url, username, secret, domain,
-                    entry.connectTimeoutSeconds(), entry.readTimeoutSeconds());
-            case IMAP -> defineImap(common, auth, host, entry.port(), entry.tls(), username, secret, oauthClientFile);
+            case EWS -> defineEws(common, auth, url, username, secret, domain, connect, read);
+            case IMAP -> defineImap(common, auth, host, entry.port(), entry.tls(), username, secret, oauthClientFile,
+                    connect, read, Duration.ofSeconds(Objects.requireNonNullElse(entry.writeTimeoutSeconds(), 15)));
         };
     }
 
     private static ConnectionDefinition defineEws(Common common, AuthKind auth, String url, String username,
                                                   Secret password, String domain,
-                                                  Integer connectTimeoutSeconds, Integer readTimeoutSeconds) {
+                                                  Duration connect, Duration read) {
         if (url == null) {
             return common.unusable(ConnectionType.EWS, auth,
                     "no 'url' (the EWS endpoint, e.g. https://webmail.example.com/EWS/Exchange.asmx)");
@@ -251,18 +258,18 @@ public final class ConnectionsLoader {
             return common.unusable(ConnectionType.EWS, auth,
                     "'url' must be an absolute https:// URL; credentials are never sent over plain HTTP");
         }
-        if (!positiveOrNull(connectTimeoutSeconds) || !positiveOrNull(readTimeoutSeconds)) {
-            return common.unusable(ConnectionType.EWS, auth, "timeouts must be positive numbers of seconds");
-        }
-        EwsSettings ews = new EwsSettings(uri, auth, username, password, domain,
-                connectTimeoutSeconds == null ? EwsSettings.DEFAULT_CONNECT_TIMEOUT : Duration.ofSeconds(connectTimeoutSeconds),
-                readTimeoutSeconds == null ? EwsSettings.DEFAULT_READ_TIMEOUT : Duration.ofSeconds(readTimeoutSeconds));
+        EwsSettings ews = new EwsSettings(uri, auth, username, password, domain, connect, read);
         return new ConnectionDefinition(common.name, common.description, ConnectionType.EWS, auth, ews, null,
                 common.connectionDir, null);
     }
 
     private static ConnectionDefinition defineImap(Common common, AuthKind auth, String host, Integer port,
-                                                   Boolean tls, String username, Secret password, String oauthClientFile) {
+                                                   Boolean tls, String username, Secret password, String oauthClientFile,
+                                                   Duration connect, Duration read, Duration write) {
+        if (connect.toMillis() > Integer.MAX_VALUE || read.toMillis() > Integer.MAX_VALUE
+                || write.toMillis() > Integer.MAX_VALUE) {
+            return common.unusable(ConnectionType.IMAP, auth, "IMAP timeouts must fit in milliseconds (max 2147483 seconds)");
+        }
         if (host == null) {
             return common.unusable(ConnectionType.IMAP, auth, "no 'host' (e.g. imap.gmail.com)");
         }
@@ -295,7 +302,8 @@ public final class ConnectionsLoader {
             }
             password = null; // OAuth never falls back to an app/account password.
         }
-        ImapSettings imap = new ImapSettings(host.trim(), effectivePort, true, auth, username, password, oauth);
+        ImapSettings imap = new ImapSettings(host.trim(), effectivePort, true, auth, username, password, oauth,
+                connect, read, write);
         return new ConnectionDefinition(common.name, common.description, ConnectionType.IMAP, auth, null, imap,
                 common.connectionDir, null);
     }

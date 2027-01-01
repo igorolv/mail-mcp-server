@@ -36,7 +36,7 @@ is never success.
 
 Parser settings (`EwsXml.inputFactory`): no DTD, no external entities, namespace-aware, not
 coalescing. `MimeContent` is decoded chunk by chunk by `Base64ChunkDecoder` straight into the output
-stream with a size cap (`EwsClient.DEFAULT_MAX_MIME_BYTES`, 64 MiB), so a large message is never one
+stream with a size cap (`mail-mcp.sync.max-message-size`), so a large message is never one
 string in memory.
 Exceeding the decoded MIME limit throws `MessageUnavailableException(TOO_LARGE)`; the temporary
 file is removed and the session remains usable.

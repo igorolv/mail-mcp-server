@@ -14,13 +14,13 @@ public class PandocTest {
     @TempDir Path temp;
 
     public static boolean pandocAvailable() {
-        try { Pandoc.locate(); return true; }
+        try { Pandoc.locate("pandoc"); return true; }
         catch (PandocException e) { return false; }
     }
 
     @Test void htmlBecomesMarkdownWithoutStylesOrScripts() {
         assumeTrue(pandocAvailable());
-        assertThat(Pandoc.locate().htmlToMarkdown("""
+        assertThat(Pandoc.locate("pandoc").htmlToMarkdown("""
                 <html><head><style>PRIVATE_STYLE</style></head><body>
                 <h1>Привет</h1><p><strong>Bold</strong></p><script>PRIVATE_SCRIPT</script></body></html>
                 """))
@@ -31,7 +31,7 @@ public class PandocTest {
         assumeTrue(pandocAvailable());
         var file = temp.resolve("private.txt");
         Files.writeString(file, "SYNTHETIC_LOCAL_FILE_CONTENT");
-        assertThat(Pandoc.locate().htmlToMarkdown("<p>Visible</p><img src=\"" + file.toUri() + "\">"))
+        assertThat(Pandoc.locate("pandoc").htmlToMarkdown("<p>Visible</p><img src=\"" + file.toUri() + "\">"))
                 .contains("Visible").doesNotContain("SYNTHETIC_LOCAL_FILE_CONTENT");
     }
 

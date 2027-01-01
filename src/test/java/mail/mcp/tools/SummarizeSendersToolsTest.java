@@ -1,5 +1,6 @@
 package mail.mcp.tools;
 
+import mail.mcp.TestSettings;
 import mail.mcp.api.SenderFolderInfo;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.connections.AuthKind;
@@ -11,6 +12,7 @@ import mail.mcp.model.Address;
 import mail.mcp.model.MailMessage;
 import mail.mcp.model.MessageMeta;
 import mail.mcp.model.MessageState;
+import mail.mcp.redaction.SecretRedactor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -33,13 +35,13 @@ class SummarizeSendersToolsTest {
     private SearchTools tools() {
         return new SearchTools(new ConnectionRegistry(List.of(
                 new ConnectionDefinition("local", null, ConnectionType.IMAP, AuthKind.APP_PASSWORD, null, null, dir.resolve("local"), "unconfigured")),
-                definition -> { throw new AssertionError("no source construction"); }), new JsonConfig().mailMcpObjectMapper());
+                definition -> { throw new AssertionError("no source construction"); }), new JsonConfig().mailMcpObjectMapper(), new SecretRedactor(false), TestSettings.disabled(), TestSettings.DEFAULTS.search());
     }
 
     private void put(MailIndex writer, String folder, List<Address> from, Instant date, String subject, String id) {
         String key = new UUID(0, ++nextKey).toString();
         writer.put(new MessageMeta(key, folder, "INBOX", key, 0, null, Instant.now(), MessageState.CONVERTED, null),
-                new MailMessage(subject, from, null, null, date, id, null, null, null), mail.mcp.convert.MarkdownChunker.split(null, "Body"));
+                new MailMessage(subject, from, null, null, date, id, null, null, null), mail.mcp.convert.MarkdownChunker.split(null, "Body", TestSettings.CHUNK_SIZE));
     }
 
     private static List<Address> from(String name, String address) { return List.of(new Address(name, address)); }

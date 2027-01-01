@@ -6,20 +6,20 @@ import jakarta.mail.Flags;
 import jakarta.mail.Folder;
 import jakarta.mail.FolderNotFoundException;
 import jakarta.mail.Message;
+import jakarta.mail.MessageRemovedException;
 import jakarta.mail.MessagingException;
 import jakarta.mail.Session;
 import jakarta.mail.UIDFolder;
-import jakarta.mail.MessageRemovedException;
 import jakarta.mail.internet.InternetAddress;
-import mail.mcp.model.MessageFingerprint;
-import mail.mcp.source.RemoteMessageInfo;
 import mail.mcp.connections.AuthKind;
 import mail.mcp.connections.SecretUnavailableException;
+import mail.mcp.model.MessageFingerprint;
 import mail.mcp.source.Downloaded;
 import mail.mcp.source.FolderGoneException;
 import mail.mcp.source.MessageUnavailableException;
-import mail.mcp.source.oauth.google.GoogleAccessTokenProvider;
+import mail.mcp.source.RemoteMessageInfo;
 import mail.mcp.source.oauth.OAuthException;
+import mail.mcp.source.oauth.google.GoogleAccessTokenProvider;
 import org.eclipse.angus.mail.imap.IMAPFolder;
 import org.eclipse.angus.mail.imap.IMAPMessage;
 
@@ -32,21 +32,20 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.LinkedHashMap;
-import java.util.Collection;
 import java.util.Properties;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import java.util.function.Supplier;
 
 /** Lazy, single-connection Angus source. No mail or provider object escapes this wrapper. */
 public final class ImapClient implements AutoCloseable {
     // Diagnostics only: class names and fixed reasons, never server text or mailbox data.
     private static final org.slf4j.Logger diagnostics = org.slf4j.LoggerFactory.getLogger(ImapClient.class);
-    public static final long DEFAULT_MAX_MIME_BYTES = 64L * 1024 * 1024;
     private final ImapSettings settings;
     private final ReadOnlyImapStore store;
     private final Supplier<String> credential;
@@ -57,15 +56,12 @@ public final class ImapClient implements AutoCloseable {
     private boolean objectId;
     private IMAPFolder currentFolder;
 
-    public ImapClient(ImapSettings settings) { this(settings, true); }
-
-    /** Plain transport is available only to package-local fake-server tests. */
-    ImapClient(ImapSettings settings, boolean implicitTls) {
-        this(settings, implicitTls, null);
+    public ImapClient(ImapSettings settings, int fetchSize) {
+        this(settings, true, null, fetchSize);
     }
 
-    /** Credential supplier is injectable only in package-local offline protocol tests. */
-    ImapClient(ImapSettings settings, boolean implicitTls, Supplier<String> testCredential) {
+    /** Plain transport and a credential supplier are only for package-local loopback tests. */
+    ImapClient(ImapSettings settings, boolean implicitTls, Supplier<String> testCredential, int fetchSize) {
         if (settings == null || !settings.tls() || (settings.auth() != AuthKind.APP_PASSWORD && settings.auth() != AuthKind.OAUTH2)) {
             throw new IllegalArgumentException("IMAP requires implicit TLS and a supported authentication kind");
         }
@@ -80,7 +76,7 @@ public final class ImapClient implements AutoCloseable {
         Logger.getLogger("org.eclipse.angus.mail").setLevel(Level.OFF);
         Logger.getLogger("jakarta.mail").setLevel(Level.OFF);
         Logger.getLogger(ReadOnlyImapStore.class.getName()).setLevel(Level.OFF);
-        var properties = properties();
+        var properties = properties(settings, fetchSize);
         if (oauth) {
             properties.setProperty("mail.imaps.auth.mechanisms", "XOAUTH2");
             properties.setProperty("mail.imaps.auth.xoauth2.disable", "false");
@@ -91,17 +87,17 @@ public final class ImapClient implements AutoCloseable {
         this.store = new ReadOnlyImapStore(session, implicitTls, oauth);
     }
 
-    static Properties properties() {
+    static Properties properties(ImapSettings settings, int fetchSize) {
         var p = new Properties();
         p.setProperty("mail.debug", "false");
         p.setProperty("mail.debug.auth", "false");
         p.setProperty("mail.imaps.ssl.checkserveridentity", "true");
-        p.setProperty("mail.imaps.connectiontimeout", "15000");
-        p.setProperty("mail.imaps.timeout", "120000");
-        p.setProperty("mail.imaps.writetimeout", "15000");
+        p.setProperty("mail.imaps.connectiontimeout", Long.toString(settings.connectTimeout().toMillis()));
+        p.setProperty("mail.imaps.timeout", Long.toString(settings.readTimeout().toMillis()));
+        p.setProperty("mail.imaps.writetimeout", Long.toString(settings.writeTimeout().toMillis()));
         p.setProperty("mail.imaps.peek", "true");
         p.setProperty("mail.imaps.partialfetch", "true");
-        p.setProperty("mail.imaps.fetchsize", "262144");
+        p.setProperty("mail.imaps.fetchsize", Integer.toString(fetchSize));
         p.setProperty("mail.imaps.connectionpoolsize", "1");
         p.setProperty("mail.imaps.separatestoreconnection", "false");
         p.setProperty("mail.imaps.auth.mechanisms", "PLAIN LOGIN");

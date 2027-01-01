@@ -100,7 +100,8 @@ are never logged and never returned by a tool. More in [Security](security.md).
 | `passwordCommand` | instead of `password` | A JSON array, a program and its arguments, that prints the password. See [Password commands](#password-commands) |
 | `url` | ews | Absolute `https://` EWS endpoint, usually `https://<owa-host>/EWS/Exchange.asmx`; plain `http` is refused |
 | `domain` | ews | NTLM domain. Leave it out for a bare login |
-| `connectTimeoutSeconds`, `readTimeoutSeconds` | ews | Defaults 15 and 120 |
+| `connectTimeoutSeconds`, `readTimeoutSeconds` | ews, imap | Positive seconds, default 15 and 120 respectively. IMAP allows up to 2,147,483 seconds |
+| `writeTimeoutSeconds` | imap | Positive seconds, default 15, maximum 2,147,483 |
 | `host` | imap | IMAP server, e.g. `imap.mail.ru`, `imap.gmail.com` |
 | `port` | imap | Default 993 |
 | `tls` | imap | Must be `true` (implicit TLS); `false` is refused |

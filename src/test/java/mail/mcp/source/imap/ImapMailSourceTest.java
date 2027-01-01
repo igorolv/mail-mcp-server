@@ -1,6 +1,6 @@
 package mail.mcp.source.imap;
 
-import mail.mcp.connections.AuthKind;
+import mail.mcp.TestSettings;
 import mail.mcp.source.RemoteFolder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -21,8 +21,7 @@ class ImapMailSourceTest {
     private static final RemoteFolder INBOX = new RemoteFolder("INBOX", "INBOX");
 
     private static ImapMailSource source(FakeImapServer server) {
-        return new ImapMailSource(new ImapClient(new ImapSettings("127.0.0.1", server.port(), true,
-                AuthKind.APP_PASSWORD, "user", "synthetic-test-value"), false));
+        return new ImapMailSource(ImapClientTest.testClient(server), TestSettings.MAX_MIME);
     }
 
     private static FakeImapServer.MailFolder inbox() {

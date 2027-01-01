@@ -29,9 +29,6 @@ public record EwsSettings(
         Duration readTimeout
 ) {
 
-    public static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofSeconds(15);
-    public static final Duration DEFAULT_READ_TIMEOUT = Duration.ofSeconds(120);
-
     /** Settings with a literal password. */
     public EwsSettings(URI url, AuthKind auth, String username, String password, String domain,
                        Duration connectTimeout, Duration readTimeout) {

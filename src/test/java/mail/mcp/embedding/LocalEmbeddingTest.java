@@ -1,5 +1,6 @@
 package mail.mcp.embedding;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.connections.AuthKind;
 import mail.mcp.connections.ConnectionDefinition;
@@ -13,20 +14,19 @@ import mail.mcp.model.MailChunk;
 import mail.mcp.model.MailMessage;
 import mail.mcp.model.MessageMeta;
 import mail.mcp.model.MessageState;
+import mail.mcp.redaction.SecretRedactor;
 import mail.mcp.tools.SearchTools;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -66,7 +66,7 @@ class LocalEmbeddingTest {
                     List.of(new MailChunk(null, 0, null, "Needle body")));
             index.commit();
         }
-        var tools = new SearchTools(registry, mapper, service);
+        var tools = new SearchTools(registry, mapper, new SecretRedactor(false), service, TestSettings.DEFAULTS.search());
         assertThat(tools.search("local", "needle", "body", null, null, null).mode()).isEqualTo("lexical");
         assertThat(tools.search("local", "needle", "body", null, null, null, null, null, null, "lexical").total()).isOne();
         assertThat(loads.get()).isZero();
@@ -100,7 +100,7 @@ class LocalEmbeddingTest {
                     List.of(TestEmbeddings.unitVector(4, 0)));
             index.commit();
         }
-        var other = new SearchTools(secondRegistry, mapper, service);
+        var other = new SearchTools(secondRegistry, mapper, new SecretRedactor(false), service, TestSettings.DEFAULTS.search());
         assertThat(other.search("other", "other", "body", null, null, null, null, null, null, "hybrid").mode())
                 .isEqualTo("hybrid");
         assertThat(loads.get()).isEqualTo(1);
@@ -255,9 +255,9 @@ class LocalEmbeddingTest {
         TestEmbeddings.install(data);
         var backendCpu = new TestEmbeddings.FakeBackend();
         var backendCuda = new TestEmbeddings.FakeBackend();
-        try (var cpu = new EmbeddingService(data, TestEmbeddings.MODEL_ID, "cpu", new ModelFiles(),
+        try (var cpu = new EmbeddingService(data, TestEmbeddings.MODEL_ID, "cpu", TestSettings.modelFiles(),
                 (dir, spec, device, nativeCache) -> backendCpu);
-             var cuda = new EmbeddingService(data, TestEmbeddings.MODEL_ID, "cuda:1", new ModelFiles(),
+             var cuda = new EmbeddingService(data, TestEmbeddings.MODEL_ID, "cuda:1", TestSettings.modelFiles(),
                      (dir, spec, device, nativeCache) -> backendCuda)) {
             assertThat(cpu.vectorVersion()).isEqualTo("test-v1").isEqualTo(cuda.vectorVersion());
             cpu.prepareIndexing();
@@ -504,5 +504,24 @@ class LocalEmbeddingTest {
             assertThat(cosine(balanced.vectors()[0], single0)).isGreaterThan(0.9999);
             assertThat(cosine(balanced.vectors()[1], single1)).isGreaterThan(0.9999);
         }
+    }
+
+    @Test void onlyPackagedModelDescriptorsCanEnableDownloads() throws Exception {
+        var defaults = ModelCatalog.defaultSpec();
+        assertThat(defaults.builtIn()).isTrue();
+        assertThat(defaults.files()).extracting(ModelSpec.PinnedFile::localName)
+                .containsExactly("model.onnx", "tokenizer.json");
+        var dir = Files.createTempDirectory(temp, "local");
+        try (var input = getClass().getResourceAsStream("/models/user2-small/model.json")) {
+            Files.copy(input, dir.resolve("model.json"));
+        }
+        var local = ModelCatalog.readCustomSpec(dir, "manual");
+        assertThat(local.builtIn()).isFalse();
+        assertThat(local.files()).isEmpty();
+        assertThat(local.repository()).isNull();
+        assertThat(local.revision()).isNull();
+        assertThat(local.maxTokens()).isEqualTo(defaults.maxTokens());
+        assertThat(local.queryPrefix()).isEqualTo(defaults.queryPrefix());
+        assertThat(local.passagePrefix()).isEqualTo(defaults.passagePrefix());
     }
 }

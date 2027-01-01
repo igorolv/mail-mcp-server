@@ -11,7 +11,6 @@ import java.util.function.UnaryOperator;
 
 /** Highlights only the selected passage after paging and output filtering. */
 final class SearchSnippets {
-    private static final int SEMANTIC_CONTEXT_CHARS = 300;
     private final Query query;
     private final UnaryOperator<String> outputText;
     private final UnifiedHighlighter renderer;
@@ -29,11 +28,11 @@ final class SearchSnippets {
     }
 
     /** Safe context for a semantically found passage, without invented highlights. */
-    String context(String raw) throws IOException {
+    String context(String raw, int maxChars) throws IOException {
         String text = outputText.apply(raw);
         if (text == null || text.isBlank()) { return null; }
-        if (text.length() <= SEMANTIC_CONTEXT_CHARS) { return text; }
-        int cut = SEMANTIC_CONTEXT_CHARS;
+        if (text.length() <= maxChars) { return text; }
+        int cut = maxChars;
         if (Character.isHighSurrogate(text.charAt(cut - 1))) { cut--; }
         return text.substring(0, cut) + "…";
     }

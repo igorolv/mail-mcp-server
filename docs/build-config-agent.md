@@ -53,6 +53,13 @@ it waits for JSON-RPC on stdin. Logs go to stderr and to
 
 ## Server settings
 
+[Processing settings](clients.md#processing-settings) bind directly from the `mail-mcp` tree.
+`SyncConfig` supplies the same `IndexingOptions` and Pandoc locator for each writer. `ConnectionsConfig`
+passes a single message byte limit to both providers. Search settings bind to `HybridSearchOptions`.
+`ModelCatalog` reads the packaged `models/user2-small/model.json` and manual files with the same parser.
+Only the packaged descriptor can supply the download repository, revision and file pins.
+
+
 Transport settings apply only in server mode. `TransportSettings` reads
 `MAIL_MCP_TRANSPORT` via `mail-mcp.transport`. Boot binds the HTTP address and port
 through `server.*`, and `HttpTransportConfig.HttpProperties` binds the token and allow
@@ -87,15 +94,16 @@ NVIDIA-capable platform. Unit tests use fake backends and loopback downloads; th
 `MAIL_MCP_TEST_EMBEDDING_MODEL_DIR` pointing at locally downloaded `user2-small` files (no test
 downloads weights).
 
-To add a setting: add a component to `MailMcpProperties` (or a nested record), a line under
-`mail-mcp:` in `application.yml` with a `MAIL_MCP_*` override, and a row to this table and to
-the table in `docs/clients.md`. Both CLI and server use Spring binding for these settings.
-Never hard-code `~/.mail-mcp-server`. Use `resolvedDataDir()`. Tests use `@TempDir`, never the developer's home directory.
+Add settings to `MailMcpProperties` or its nested records, put defaults under `mail-mcp:`
+in `application.yml` and document them in `docs/clients.md`. Both CLI and server use Spring binding for these settings.
+Never hard-code `~/.mail-mcp-server`. Use `resolvedDataDir()`. Tests use `@TempDir`, never the
+developer's home directory.
 
 ## The connections file
 
 Modeled on jdbc-mcp-server `docs/connections.md` @ `c2c4362`. Read once by
-`connections/ConnectionsLoader` at server startup or when a CLI command selects a connection; `ConnectionsLoaderTest` covers the format. To add a key: extend
+`connections/ConnectionsLoader` at server startup or when a CLI command selects a connection.
+`ConnectionsLoaderTest` covers the format. To add a key, extend
 the loader and `ConnectionDefinition`, add a test, and add a row to "Connection fields" in
 `docs/connections.md`.
 
@@ -160,7 +168,7 @@ mailbox request, reconciles disk and index (every meta.json only when the previo
 complete; otherwise directory keys only, Д30), and discovers changes and metadata for
 all included folders before removals. Unique apparent moves reuse saved content with the same
 UUID and paths; unmatched vanished folders/messages are removed locally. New messages download
-as `message.eml` and `meta.json`, with index commits after every 100 messages. New/retained folder
+as `message.eml` and `meta.json`, with periodic index commits. New/retained folder
 identities keep old/null cursors and vanished entries until all planned changes commit, then one
 folders-file replacement saves all new cursors. Messages remain `converted` after MIME parsing,
 attachment saving and body conversion; download or conversion failures get `state=failed` and
@@ -203,7 +211,7 @@ retried, including `ErrorServerBusy`.
 
 `cli/MailReprocessCommand` converts local messages offline and never constructs a mailbox
 connection or signs in. Gradle alternative: `.\gradlew.bat mailReprocess --args="mailru"`.
-Pandoc is required on `PATH` even for plain text messages; there is no path setting or fallback.
+The configured Pandoc executable is required even for plain text messages.
 It is checked after configuration/selection and before the Lucene writer is opened.
 
 The command processes sorted message keys with both metadata and `message.eml`, including
@@ -213,8 +221,8 @@ processed counter. With vectors enabled it refuses a vector version mismatch bef
 index, prepares the selected model before opening the writer, embeds converted messages, and
 prints an `Embedded <N> chunks (<M> truncated)` line; an isolated message embedding failure keeps
 its lexical chunks. The command replaces extracted attachments, writes converted or failed
-metadata and replaces the indexed chunks. It commits every 100
-processed messages and at the end. Distinct failure reasons are printed in descending count order
+metadata and replaces the indexed chunks. It commits at the configured interval and at the end.
+Distinct failure reasons are printed in descending count order
 (ties by reason). Conversion uses one sandboxed pandoc process per HTML body, no retries or
 timeout; see `docs/mime-agent.md`. Pandoc-dependent tests use a shared availability helper and
 skip when it is absent.
@@ -223,7 +231,7 @@ skip when it is absent.
 
 `cli/MailReindexCommand` rebuilds one connection's index from local disk, without creating a
 source or contacting a mailbox. Gradle alternative: `.\gradlew.bat mailReindex --args="work"`.
-Pandoc must be on `PATH` and is checked before opening or recreating the index.
+The configured Pandoc executable is checked before opening or recreating the index.
 
 The command prepares the selected embedding model before recreating the index, so a model failure
 leaves the usable index in place, then forces recreation in place with the expected vector version
@@ -232,7 +240,7 @@ are rebuilt from originals without rewriting them or their metadata. Downloaded 
 finish processing. Failed messages get metadata only. Incomplete directories are removed.
 With vectors enabled chunks are embedded per message through the same path as sync and an
 `Embedded <N> chunks (<M> truncated)` line is printed; a full rebuild is the explicit way to
-vectorize an archive or change the model/vector version. The index commits every 100 entries and at
+vectorize an archive or change the model/vector version. The index commits at the configured interval and at
 the end. See [storage](storage-agent.md#lucene-catalog-and-reconciliation)
 for index compatibility. The result counts all indexed messages, including failed
 metadata entries.

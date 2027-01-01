@@ -49,9 +49,9 @@ public final class MailIndex implements AutoCloseable {
     static final TermQuery MESSAGES = new TermQuery(new Term("type", "MESSAGE"));
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
-    /** The committed vector version (or its absence) does not match the selected configuration. */
-    public static final class VectorVersionMismatchException extends IllegalStateException {
-        VectorVersionMismatchException(String message) { super(message); }
+    /** The committed vector version or chunk size does not match the selected configuration. */
+    public static final class SettingsMismatchException extends IllegalStateException {
+        SettingsMismatchException(String message) { super(message); }
     }
 
     public record Catalog(MailMessage message, Map<String, Integer> counts) {
@@ -64,31 +64,27 @@ public final class MailIndex implements AutoCloseable {
 
     private final FSDirectory directory;
     private final IndexWriter writer;
-    private final String vectorVersion;
+    // Schema 6 predates configurable splitting. Older commits have this implicit chunk size.
+    private static final int LEGACY_CHUNK_CHARS = 16_000;
+    private static final String CHUNK_CHARS = "chunkMaxChars";
 
-    private MailIndex(FSDirectory directory, IndexWriter writer, String vectorVersion) {
+    private MailIndex(FSDirectory directory, IndexWriter writer) {
         this.directory = directory;
         this.writer = writer;
-        this.vectorVersion = vectorVersion;
     }
 
     /**
-     * Checks an existing current index's vector version without creating or locking anything.
+     * Checks an existing current index's settings without creating or locking anything.
      * A lexical configuration passes null; an existing index's mismatch throws.
      */
-    public static void requireVectorVersion(Path connectionDir, String expectedVectorVersion) {
+    public static void requireCompatible(Path connectionDir, String expectedVectorVersion, int maxChars) {
         Path path = connectionDir.resolve("index");
         if (!Files.isDirectory(path)) { return; }
         try (FSDirectory directory = FSDirectory.open(path)) {
             if (!DirectoryReader.indexExists(directory)) { return; }
             try (var reader = DirectoryReader.open(directory)) {
                 Map<String, String> data = reader.getIndexCommit().getUserData();
-                if (current(data)) {
-                    String stored = data.get(VECTOR_VERSION);
-                    if (!Objects.equals(stored, expectedVectorVersion)) {
-                        throw new VectorVersionMismatchException(mismatch(stored, expectedVectorVersion));
-                    }
-                }
+                if (current(data)) { checkSettings(data, expectedVectorVersion, maxChars); }
             }
         } catch (IOException e) { throw new UncheckedIOException(e); }
     }
@@ -101,34 +97,34 @@ public final class MailIndex implements AutoCloseable {
         return openWriter(connectionDir, recreate, null);
     }
 
-    /**
-     * Opens the writer, requiring an existing current index to carry exactly {@code expectedVectorVersion}
-     * (absent for a lexical configuration). A vector version mismatch is never rebuilt automatically.
-     */
     public static MailIndex openWriter(Path connectionDir, boolean recreate, String expectedVectorVersion) {
+        return openWriter(connectionDir, recreate, expectedVectorVersion, LEGACY_CHUNK_CHARS);
+    }
+
+    /** Changes to chunk size or vector version require explicit reindexing. */
+    public static MailIndex openWriter(Path connectionDir, boolean recreate, String expectedVectorVersion, int maxChars) {
         try {
             Path path = Files.createDirectories(connectionDir.resolve("index"));
             FSDirectory directory = FSDirectory.open(path);
             try {
                 boolean current = false;
-                String storedVectorVersion = null;
                 if (DirectoryReader.indexExists(directory)) {
                     try (var reader = DirectoryReader.open(directory)) {
                         Map<String, String> data = reader.getIndexCommit().getUserData();
                         current = current(data);
-                        storedVectorVersion = data.get(VECTOR_VERSION);
+                        if (current && !recreate) { checkSettings(data, expectedVectorVersion, maxChars); }
                     }
-                }
-                if (current && !recreate && !Objects.equals(storedVectorVersion, expectedVectorVersion)) {
-                    throw new VectorVersionMismatchException(mismatch(storedVectorVersion, expectedVectorVersion));
                 }
                 var analyzer = MailAnalyzers.analyzer();
                 var config = new IndexWriterConfig(analyzer);
                 if (recreate || !current) { config.setOpenMode(IndexWriterConfig.OpenMode.CREATE); }
                 var writer = new IndexWriter(directory, config);
-                var index = new MailIndex(directory, writer, expectedVectorVersion);
-                writer.setLiveCommitData(commitData(expectedVectorVersion).entrySet());
-                return index;
+                var data = new HashMap<String, String>();
+                data.put("schema", SCHEMA);
+                if (expectedVectorVersion != null) { data.put(VECTOR_VERSION, expectedVectorVersion); }
+                if (maxChars != LEGACY_CHUNK_CHARS) { data.put(CHUNK_CHARS, Integer.toString(maxChars)); }
+                writer.setLiveCommitData(data.entrySet());
+                return new MailIndex(directory, writer);
             } catch (IOException | RuntimeException e) {
                 try { directory.close(); }
                 catch (IOException closeError) { e.addSuppressed(closeError); }
@@ -316,10 +312,7 @@ public final class MailIndex implements AutoCloseable {
     }
 
     public void commit() {
-        try {
-            writer.setLiveCommitData(commitData(vectorVersion).entrySet());
-            writer.commit();
-        }
+        try { writer.commit(); }
         catch (IOException e) { throw new UncheckedIOException(e); }
     }
 
@@ -328,9 +321,16 @@ public final class MailIndex implements AutoCloseable {
         return SCHEMA.equals(data.get("schema")) && !data.containsKey("wordForms");
     }
 
-    private static Map<String, String> commitData(String vectorVersion) {
-        return vectorVersion == null ? Map.of("schema", SCHEMA)
-                : Map.of("schema", SCHEMA, VECTOR_VERSION, vectorVersion);
+    private static void checkSettings(Map<String, String> data, String expected, int maxChars) {
+        String stored = data.get(VECTOR_VERSION);
+        if (!Objects.equals(stored, expected)) {
+            throw new SettingsMismatchException(mismatch(stored, expected));
+        }
+        String previous = data.getOrDefault(CHUNK_CHARS, Integer.toString(LEGACY_CHUNK_CHARS));
+        if (!previous.equals(Integer.toString(maxChars))) {
+            throw new SettingsMismatchException("Index chunk size is " + previous + ", configured size is "
+                    + maxChars + ". Run 'mail-reindex <connection>' to rebuild it");
+        }
     }
 
     private static String mismatch(String stored, String expected) {

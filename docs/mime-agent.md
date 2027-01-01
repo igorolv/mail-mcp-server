@@ -143,8 +143,8 @@ Extracted filenames are not stable across this upgrade. Original `message.eml` s
 
 ## Pandoc and processing
 
-`convert/Pandoc.locate()` runs `pandoc --version`. Pandoc must be on `PATH`; there is no path
-setting or fallback. Sync, reprocess and reindex check it before opening the index or contacting
+`convert/Pandoc.locate(executable)` runs the [configured executable](clients.md#processing-settings)
+with `--version`. Sync, reprocess and reindex check it before opening the index or contacting
 a mailbox.
 Each body or attachment conversion through pandoc starts one process:
 
@@ -168,8 +168,8 @@ the original MIME. `load` repeats conversion from MIME and existing originals wi
 It reports unreadable originals and leaves converted metadata and original files untouched.
 Both paths produce `Processed` with headers, ordered descriptors and in-memory `MailChunk` records.
 
-`MarkdownChunker` numbers each source from zero. Blank sources yield no chunks. Up to 16,000
-UTF-16 code units fit unchanged. Longer sources split at level 1 and 2 ATX headings outside
+`MarkdownChunker` numbers each source from zero. Blank sources yield no chunks. Sources within the
+configured UTF-16 limit fit unchanged. Longer sources split at level 1 and 2 ATX headings outside
 backtick and tilde fences. The introduction stays separate and deeper headings stay in their
 section. Oversized sections prefer paragraphs, then lines (including whole table rows), whitespace
 and finally code point boundaries. Concatenation preserves all original separators. Heading paths
@@ -201,12 +201,12 @@ as a contract. These differences follow the rules above and were accepted in rev
 ## Attachment text
 
 After extraction, `AttachmentText` converts each supported file in memory.
-Files larger than **20 MiB (20 * 1024 * 1024 decoded bytes)**
-are kept without Markdown. XLSX has a separate **5 MiB (5 * 1024 * 1024 bytes)** threshold,
+Files above the [attachment limit](clients.md#processing-settings)
+are kept without Markdown. XLSX has a second threshold,
 inclusive, checked with `Files.size` after format selection and before `XlsxText.extract`.
 `AttachmentInfo.size` is not used for these checks. The same rules cover files inside containers;
 format precedence is unchanged, including uppercase suffixes and unnamed/MIME fallback cases.
-Other formats, including binary XLS, retain 20 MiB. Compressed XLSX size does not bound eager
+Other formats, including binary XLS, use only the general limit. Compressed XLSX size does not bound eager
 POI memory usage; smaller spreadsheets can still be expensive. This is best effort risk
 reduction, not a guarantee against out-of-memory failures.
 Blank text and conversion errors also produce no Markdown. A failed
@@ -251,7 +251,7 @@ EML Markdown contains nonempty `Subject`, `From`, `To`, `Cc` and `Date` headers 
 one per line. Addresses use `Name <address>` or a bare address, joined by `, `; dates use an
 ISO-8601 instant. A blank line separates headers from the selected body (plain text as is,
 HTML through `pandoc.htmlToMarkdown`). Missing headers and missing bodies are omitted.
-The same 20 MiB conversion threshold applies. ZIP archives themselves get no Markdown.
+The same conversion limits apply. ZIP archives themselves get no Markdown.
 
 MSG emits the same header order using HSMF display getters for addresses and an ISO instant
 for a known date. Missing chunks are omitted individually; no fabricated date or address/name

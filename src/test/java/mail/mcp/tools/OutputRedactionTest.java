@@ -1,11 +1,11 @@
 package mail.mcp.tools;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.connections.AuthKind;
 import mail.mcp.connections.ConnectionDefinition;
 import mail.mcp.connections.ConnectionRegistry;
 import mail.mcp.connections.ConnectionType;
-import mail.mcp.embedding.EmbeddingService;
 import mail.mcp.embedding.TestEmbeddings;
 import mail.mcp.index.MailIndex;
 import mail.mcp.mime.MimeReader;
@@ -51,7 +51,7 @@ class OutputRedactionTest {
         registry = new ConnectionRegistry(List.of(new ConnectionDefinition("local", "password: " + SECRET,
                 ConnectionType.IMAP, AuthKind.APP_PASSWORD, null, null, dir, "token: " + SECRET)),
                 definition -> { throw new AssertionError("no mailbox access"); });
-        sync = new SyncService(registry, () -> { throw new AssertionError("no pandoc"); }, mapper);
+        sync = new SyncService(registry, () -> { throw new AssertionError("no pandoc"); }, mapper, TestSettings.disabled(), TestSettings.INDEXING);
         raw = new MailTools(registry, sync, mapper);
         filtered = new MailTools(registry, sync, mapper, redactor);
         store.saveFolders(List.of(new LocalFolder("f1", "password: " + SECRET, "remote", "7")));
@@ -108,7 +108,7 @@ class OutputRedactionTest {
         assertThat(first.localPath()).isEqualTo(original.localPath());
         assertThat(first.nextChunk()).isOne();
         assertThat(filtered.getMessage("local", key, 1).body()).isEqualTo(SECRET);
-        var hit = new SearchTools(registry, mapper, redactor).search("local", SECRET, "attachmentText", null, null, null)
+        var hit = new SearchTools(registry, mapper, redactor, TestSettings.disabled(), TestSettings.DEFAULTS.search()).search("local", SECRET, "attachmentText", null, null, null)
                 .hits().getFirst();
         assertThat(hit.snippetAttachmentFile()).isEqualTo(file);
         assertThat(hit.snippet()).doesNotContain(SECRET);
@@ -122,8 +122,8 @@ class OutputRedactionTest {
 
     @Test void searchFiltersBeforeHighlightingAndKeepsRawMatches() throws Exception {
         Map<Path, byte[]> before = snapshot();
-        var rawSearch = new SearchTools(registry, mapper);
-        var filteredSearch = new SearchTools(registry, mapper, redactor);
+        var rawSearch = new SearchTools(registry, mapper, new SecretRedactor(false), TestSettings.disabled(), TestSettings.DEFAULTS.search());
+        var filteredSearch = new SearchTools(registry, mapper, redactor, TestSettings.disabled(), TestSettings.DEFAULTS.search());
         for (String query : List.of(SECRET, "Reporting", "U3ludGhldGljT25seQ", "password: " + SECRET)) {
             var original = rawSearch.search("local", query, "body", "f1", null, null);
             var result = filteredSearch.search("local", query, "body", "f1", null, null);
@@ -178,8 +178,8 @@ class OutputRedactionTest {
             index.commit();
         }
         var before = snapshot();
-        var rawSearch = new SearchTools(registry, mapper);
-        var filteredSearch = new SearchTools(registry, mapper, redactor);
+        var rawSearch = new SearchTools(registry, mapper, new SecretRedactor(false), TestSettings.disabled(), TestSettings.DEFAULTS.search());
+        var filteredSearch = new SearchTools(registry, mapper, redactor, TestSettings.disabled(), TestSettings.DEFAULTS.search());
         for (var field : List.of("any", "attachmentText")) {
             for (String query : List.of(SECRET, "Reporting", farSecret)) {
                 var original = rawSearch.search("local", query, field, "f1", null, null);
@@ -222,7 +222,7 @@ class OutputRedactionTest {
     }
 
     @Test void dateFiltersPreserveMatchingAndFilteredTextSnippets() {
-        var search = new SearchTools(registry, mapper, redactor);
+        var search = new SearchTools(registry, mapper, redactor, TestSettings.disabled(), TestSettings.DEFAULTS.search());
         var result = search.search("local", "Reporting", "body", "f1", null, null, "2026-10-26", "2026-10-27");
         assertThat(result.total()).isEqualTo(1); assertThat(result.hits().getFirst().snippet()).contains("**Reporting**").doesNotContain(SECRET);
         assertThat(search.search("local", "Reporting", "body", "f1", null, null, "2026-10-27", null).total()).isZero();
@@ -284,7 +284,7 @@ class OutputRedactionTest {
             writer.commit();
         }
         var before = snapshot();
-        var search = new SearchTools(registry, mapper, redactor).search("local", "sender@example.com", "from", null, null, null);
+        var search = new SearchTools(registry, mapper, redactor, TestSettings.disabled(), TestSettings.DEFAULTS.search()).search("local", "sender@example.com", "from", null, null, null);
         var thread = new ThreadTools(registry, mapper, redactor).getThread("local", representative, null, null);
         var expected = new mail.mcp.api.MessageCopyInfo(token, token);
         assertThat(search.hits().getFirst().copies()).containsExactly(expected);
@@ -327,9 +327,9 @@ class OutputRedactionTest {
                 definition -> { throw new AssertionError("no mailbox access"); });
         try (var embeddings = TestEmbeddings.create(TestEmbeddings.properties(modelData, TestEmbeddings.MODEL_ID),
                 (d, spec, device, nativeCache) -> backend)) {
-            var raw = new SearchTools(contextRegistry, mapper, embeddings)
+            var raw = new SearchTools(contextRegistry, mapper, new SecretRedactor(false), embeddings, TestSettings.DEFAULTS.search())
                     .search("local", "zsemanticz", "attachmentText", null, null, null);
-            var filtered = new SearchTools(contextRegistry, mapper, redactor, embeddings)
+            var filtered = new SearchTools(contextRegistry, mapper, redactor, embeddings, TestSettings.DEFAULTS.search())
                     .search("local", "zsemanticz", "attachmentText", null, null, null);
             assertThat(raw.mode()).isEqualTo("hybrid");
             assertThat(filtered.mode()).isEqualTo("hybrid");

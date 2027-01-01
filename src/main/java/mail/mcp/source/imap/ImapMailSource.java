@@ -1,21 +1,21 @@
 package mail.mcp.source.imap;
 
+import jakarta.mail.Flags;
 import mail.mcp.source.Downloaded;
 import mail.mcp.source.FolderChanges;
 import mail.mcp.source.MailSource;
 import mail.mcp.source.RemoteFolder;
+import mail.mcp.source.RemoteMessageInfo;
 
 import java.math.BigInteger;
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import jakarta.mail.Flags;
 import java.util.List;
-import java.util.Set;
-import java.util.Collection;
 import java.util.Map;
-import mail.mcp.source.RemoteMessageInfo;
+import java.util.Set;
 
 /** One lazy IMAP session shared by all folder queries and downloads. */
 public final class ImapMailSource implements MailSource {
@@ -26,7 +26,12 @@ public final class ImapMailSource implements MailSource {
             .thenComparing(Comparator.naturalOrder());
     private final ImapClient client;
 
-    public ImapMailSource(ImapClient client) { this.client = client; }
+    private final long maxMimeBytes;
+
+    public ImapMailSource(ImapClient client, long maxMimeBytes) {
+        this.client = client;
+        this.maxMimeBytes = maxMimeBytes;
+    }
 
     /**
      * Gmail synchronizes its All Mail folder once instead of every label folder: labels of each
@@ -107,7 +112,7 @@ public final class ImapMailSource implements MailSource {
         try { uid = Long.parseLong(ref); }
         catch (NumberFormatException e) { throw new IllegalArgumentException("Message ref is outside the UID range"); }
         if (uid <= 0) { throw new IllegalArgumentException("Message ref must be positive"); }
-        return client.download(folder.remoteId(), uid, target, ImapClient.DEFAULT_MAX_MIME_BYTES);
+        return client.download(folder.remoteId(), uid, target, maxMimeBytes);
     }
 
     @Override public void close() { client.close(); }

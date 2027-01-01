@@ -1,39 +1,41 @@
 package mail.mcp.convert;
 
-import mail.mcp.model.AttachmentInfo;
 import mail.mcp.LegacyOfficeFixtures;
-import org.apache.poi.hslf.usermodel.HSLFSlideShow;
-import org.apache.poi.hssf.usermodel.HSSFWorkbook;
-import org.apache.poi.hssf.record.crypto.Biff8EncryptionKey;
+import mail.mcp.TestSettings;
+import mail.mcp.model.AttachmentInfo;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.poi.hslf.usermodel.HSLFSlideShow;
+import org.apache.poi.hssf.record.crypto.Biff8EncryptionKey;
+import org.apache.poi.hssf.usermodel.HSSFWorkbook;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
+import static mail.mcp.OutlookFixtures.*;
+import static mail.mcp.TestSettings.INDEXING;
 import static mail.mcp.convert.PandocTest.pandocAvailable;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
-import static mail.mcp.OutlookFixtures.*;
 
 class AttachmentTextTest {
     @TempDir Path dir;
@@ -44,7 +46,7 @@ class AttachmentTextTest {
     }
 
     private String text(Path file) throws Exception {
-        return AttachmentText.toMarkdown(file, info(file, file.getFileName().toString(), "application/octet-stream", null), pandoc)
+        return AttachmentText.toMarkdown(file, info(file, file.getFileName().toString(), "application/octet-stream", null), pandoc, INDEXING)
                 .orElseThrow();
     }
 
@@ -63,7 +65,7 @@ class AttachmentTextTest {
             doc.save(file.toFile());
         }
         assertThat(text(file)).contains("Attachment PDF text");
-        assertThat(AttachmentText.toMarkdown(file, info(file, "part", "application/pdf", null), pandoc))
+        assertThat(AttachmentText.toMarkdown(file, info(file, "part", "application/pdf", null), pandoc, INDEXING))
                 .hasValueSatisfying(t -> assertThat(t).contains("Attachment PDF text"));
     }
 
@@ -79,6 +81,25 @@ class AttachmentTextTest {
         assertThat(text(file)).contains("--- Sheet: Данные ---", "Договоры | 42");
     }
 
+    @Test void customConversionLimitsApplyToActualFileSize() throws Exception {
+        var options = new mail.mcp.model.IndexingOptions(512, 10, 4, 2);
+        var text = Files.writeString(dir.resolve("four.txt"), "four");
+        var meta = info(text, "four.txt", "text/plain", null);
+        assertThat(AttachmentText.toMarkdown(text, meta, pandoc, options)).contains("four");
+        Files.writeString(text, "fives");
+        assertThat(AttachmentText.toMarkdown(text, meta, pandoc, options)).isEmpty();
+
+        Path file = dir.resolve("cells.xlsx");
+        try (var wb = new XSSFWorkbook(); var out = Files.newOutputStream(file)) {
+            wb.createSheet().createRow(0).createCell(0).setCellValue("visible");
+            wb.write(out);
+        }
+        var xlsx = info(file, "cells.xlsx", "application/octet-stream", null);
+        var small = new mail.mcp.model.IndexingOptions(512, 10, Files.size(file), Files.size(file) - 1);
+        assertThat(AttachmentText.toMarkdown(file, xlsx, pandoc, small)).isEmpty();
+        assertThat(text(file)).contains("visible");
+    }
+
     @Test void xlsxAtFiveMiBIsEligibleAndOneByteOverIsSkipped() throws Exception {
         Path file = dir.resolve("boundary.xlsx");
         Files.write(file, paddedWorkbook(5 * 1024 * 1024));
@@ -87,7 +108,7 @@ class AttachmentTextTest {
         byte[] original = paddedWorkbook(5 * 1024 * 1024 + 1);
         Files.write(file, original);
         assertThat(Files.size(file)).isEqualTo(5L * 1024 * 1024 + 1);
-        assertThat(AttachmentText.toMarkdown(file, info(file, null, "application/octet-stream", null), pandoc)).isEmpty();
+        assertThat(AttachmentText.toMarkdown(file, info(file, null, "application/octet-stream", null), pandoc, INDEXING)).isEmpty();
         assertThat(Files.readAllBytes(file)).isEqualTo(original);
     }
 
@@ -99,7 +120,7 @@ class AttachmentTextTest {
             for (String name : new String[]{"REPORT.XLSX", "part", null}) {
                 var misleading = new AttachmentInfo("workbook", name, "REPORT.XLSX".equals(name) ? "text/plain" : type,
                         size == 5 * 1024 * 1024 ? 30L * 1024 * 1024 : 1, null, false, null, null);
-                var result = AttachmentText.toMarkdown(file, misleading, pandoc);
+                var result = AttachmentText.toMarkdown(file, misleading, pandoc, INDEXING);
                 if (size == 5 * 1024 * 1024) {
                     assertThat(result).hasValueSatisfying(t -> assertThat(t).contains("Boundary workbook text"));
                 } else { assertThat(result).isEmpty(); }
@@ -107,7 +128,7 @@ class AttachmentTextTest {
         }
         // A known suffix still wins over a conflicting XLSX MIME declaration.
         Files.writeString(file, "A".repeat(5 * 1024 * 1024 + 1));
-        assertThat(AttachmentText.toMarkdown(file, info(file, "report.txt", type, null), pandoc))
+        assertThat(AttachmentText.toMarkdown(file, info(file, "report.txt", type, null), pandoc, INDEXING))
                 .hasValueSatisfying(t -> assertThat(t).hasSize(5 * 1024 * 1024 + 1));
     }
 
@@ -120,7 +141,7 @@ class AttachmentTextTest {
         assertThat(text(xls)).contains("Legacy boundary text");
         for (Path file : new Path[]{plain, xls}) {
             Files.write(file, new byte[]{1}, StandardOpenOption.APPEND);
-            assertThat(AttachmentText.toMarkdown(file, info(file, null, "application/octet-stream", null), pandoc)).isEmpty();
+            assertThat(AttachmentText.toMarkdown(file, info(file, null, "application/octet-stream", null), pandoc, INDEXING)).isEmpty();
         }
     }
 
@@ -191,7 +212,7 @@ class AttachmentTextTest {
             Path file = dir.resolve("data." + format);
             String source = format.equals("csv") ? "Колонка;Цена\nДоговор;100\n" : "<p>Договор и цена</p>";
             Files.write(file, source.getBytes(Charset.forName("windows-1251")));
-            assertThat(AttachmentText.toMarkdown(file, info(file, null, "text/" + format, "windows-1251"), pandoc))
+            assertThat(AttachmentText.toMarkdown(file, info(file, null, "text/" + format, "windows-1251"), pandoc, INDEXING))
                     .hasValueSatisfying(t -> assertThat(t).contains("Договор", format.equals("csv") ? "Цена" : "цена"));
         }
     }
@@ -200,10 +221,10 @@ class AttachmentTextTest {
         Path file = dir.resolve("plain.txt");
         String source = "Привет\r\n  сохранённый текст  ";
         Files.write(file, source.getBytes(Charset.forName("windows-1251")));
-        assertThat(AttachmentText.toMarkdown(file, info(file, null, "text/plain", "windows-1251"), pandoc)).contains(source);
+        assertThat(AttachmentText.toMarkdown(file, info(file, null, "text/plain", "windows-1251"), pandoc, INDEXING)).contains(source);
         Files.writeString(file, source);
         assertThat(text(file)).isEqualTo(source);
-        assertThat(AttachmentText.toMarkdown(file, info(file, "pdf", "text/plain", null), pandoc)).contains(source);
+        assertThat(AttachmentText.toMarkdown(file, info(file, "pdf", "text/plain", null), pandoc, INDEXING)).contains(source);
         Files.write(file, new byte[]{(byte) 0xff, 65});
         assertThat(text(file)).isEqualTo("\ufffdA");
     }
@@ -211,7 +232,7 @@ class AttachmentTextTest {
     @Test void directionalLabelDecodesPlainTextWithItsBaseCharset() throws Exception {
         Path file = dir.resolve("hebrew.txt");
         Files.write(file, new byte[]{(byte) 0xf9, (byte) 0xec, (byte) 0xe5, (byte) 0xed});
-        assertThat(AttachmentText.toMarkdown(file, info(file, null, "text/plain", "iso-8859-8-i"), pandoc)).contains("\u05e9\u05dc\u05d5\u05dd");
+        assertThat(AttachmentText.toMarkdown(file, info(file, null, "text/plain", "iso-8859-8-i"), pandoc, INDEXING)).contains("\u05e9\u05dc\u05d5\u05dd");
     }
 
     @Test void nestedMessageBecomesHeadersAndBody() throws Exception {
@@ -223,12 +244,12 @@ class AttachmentTextTest {
         assertThat(text(file)).isEqualTo("Subject: Forwarded subject\n"
                 + "From: Sender <sender@example.com>, bare@example.com\nTo: Reader <reader@example.com>\n"
                 + "Cc: copy@example.com\nDate: 2026-10-26T09:00:00Z\n\nPlain body\r\n");
-        assertThat(AttachmentText.toMarkdown(file, info(file, "part", "message/rfc822", null), pandoc))
+        assertThat(AttachmentText.toMarkdown(file, info(file, "part", "message/rfc822", null), pandoc, INDEXING))
                 .contains(text(file));
-        assertThat(AttachmentText.toMarkdown(file, info(file, "forwarded.txt", "message/rfc822", null), pandoc))
+        assertThat(AttachmentText.toMarkdown(file, info(file, "forwarded.txt", "message/rfc822", null), pandoc, INDEXING))
                 .contains(text(file));
         Files.writeString(file, "Content-Type: application/octet-stream\r\n\r\nbytes");
-        assertThat(AttachmentText.toMarkdown(file, info(file, null, "message/rfc822", null), pandoc)).isEmpty();
+        assertThat(AttachmentText.toMarkdown(file, info(file, null, "message/rfc822", null), pandoc, INDEXING)).isEmpty();
         Files.writeString(file, "Subject: Only header\r\nContent-Type: application/octet-stream\r\n\r\nbytes");
         assertThat(text(file)).isEqualTo("Subject: Only header\n");
         if (pandocAvailable()) {
@@ -262,7 +283,7 @@ class AttachmentTextTest {
             stream(root, "__substg1.0_1000001E", "Текст\0".getBytes(Charset.forName("windows-1251")));
         }));
         assertThat(text(file)).isEqualTo("Subject: Тема\n\nТекст");
-        assertThat(AttachmentText.toMarkdown(file, info(file, "misleading.txt", "APPLICATION/VND.MS-OUTLOOK", null), pandoc))
+        assertThat(AttachmentText.toMarkdown(file, info(file, "misleading.txt", "APPLICATION/VND.MS-OUTLOOK", null), pandoc, INDEXING))
                 .contains("Subject: Тема\n\nТекст");
     }
 
@@ -280,7 +301,7 @@ class AttachmentTextTest {
             var timestamp = Files.getLastModifiedTime(file);
             // Plain wins without invoking pandoc, even with a separately encoded HTML alternative.
             assertThat(AttachmentText.toMarkdown(file, info(file, null, "application/vnd.ms-outlook", null),
-                    new Pandoc("unused-it15-pandoc")))
+                    new Pandoc("unused-it15-pandoc"), INDEXING))
                     .contains("Subject: Тема сообщения\n\nСохранённый простой текст");
             assertThat(Files.readAllBytes(file)).isEqualTo(original);
             assertThat(Files.getLastModifiedTime(file)).isEqualTo(timestamp);
@@ -309,12 +330,12 @@ class AttachmentTextTest {
         var attachments = dir.resolve("attachments");
         var parsed = mail.mcp.mime.MimeReader.read(fixture("M10"), attachments);
         var attachment = parsed.message().attachments().getFirst();
-        var result = AttachmentText.toMarkdown(attachments.resolve(attachment.file()), attachment, pandoc).orElseThrow();
+        var result = AttachmentText.toMarkdown(attachments.resolve(attachment.file()), attachment, pandoc, INDEXING).orElseThrow();
         assertThat(result).contains("Synthetic RTF body for the training layout.").doesNotContain("\\rtf", "\\ansi", "ansicpg");
         Path file = dir.resolve("WINMAIL.DAT");
         Files.write(file, tnef("Тема", "{\\rtf1 Readable body}"));
         assertThat(text(file)).isEqualTo("Subject: Тема\n\nReadable body\n");
-        assertThat(AttachmentText.toMarkdown(file, info(file, "misleading.txt", "APPLICATION/VND.MS-TNEF", null), pandoc))
+        assertThat(AttachmentText.toMarkdown(file, info(file, "misleading.txt", "APPLICATION/VND.MS-TNEF", null), pandoc, INDEXING))
                 .contains(text(file));
     }
 
@@ -322,31 +343,31 @@ class AttachmentTextTest {
         for (String name : new String[]{"broken.msg", "broken.tnef", "winmail.dat"}) {
             Path file = dir.resolve(name);
             Files.writeString(file, "invalid");
-            assertThat(AttachmentText.toMarkdown(file, info(file, name, "text/plain", null), pandoc)).isEmpty();
+            assertThat(AttachmentText.toMarkdown(file, info(file, name, "text/plain", null), pandoc, INDEXING)).isEmpty();
             try (var sparse = FileChannel.open(file, StandardOpenOption.WRITE)) {
                 sparse.position(20L * 1024 * 1024);
                 sparse.write(ByteBuffer.wrap(new byte[]{1}));
             }
-            assertThat(AttachmentText.toMarkdown(file, info(file, name, "text/plain", null), pandoc)).isEmpty();
+            assertThat(AttachmentText.toMarkdown(file, info(file, name, "text/plain", null), pandoc, INDEXING)).isEmpty();
         }
         Path file = dir.resolve("headers.msg");
         Files.write(file, msg("Only subject", null));
         assertThat(text(file)).isEqualTo("Subject: Only subject\n");
         Files.write(file, msg(null, null));
-        assertThat(AttachmentText.toMarkdown(file, info(file, null, "application/vnd.ms-outlook", null), pandoc)).isEmpty();
+        assertThat(AttachmentText.toMarkdown(file, info(file, null, "application/vnd.ms-outlook", null), pandoc, INDEXING)).isEmpty();
         Files.write(file, msg(root -> {
             properties(root, false, 0);
             string(root, 0x1013, "<p>HTML</p>");
         }));
         assertThat(AttachmentText.toMarkdown(file, info(file, null, "application/vnd.ms-outlook", null),
-                new Pandoc("nonexistent-it15-pandoc"))).isEmpty();
+                new Pandoc("nonexistent-it15-pandoc"), INDEXING)).isEmpty();
     }
 
     @Test void unknownFormatHasNoText() throws Exception {
         for (String name : new String[]{"image.png", "archive.zip"}) {
             Path file = dir.resolve(name);
             Files.write(file, new byte[]{(byte) 0x89, 80, 78, 71});
-            assertThat(AttachmentText.toMarkdown(file, info(file, name, "application/octet-stream", null), pandoc)).isEmpty();
+            assertThat(AttachmentText.toMarkdown(file, info(file, name, "application/octet-stream", null), pandoc, INDEXING)).isEmpty();
         }
     }
 
@@ -355,8 +376,8 @@ class AttachmentTextTest {
         Files.write(file, data);
         var timestamp = Files.getLastModifiedTime(file);
         String converted = text(file);
-        assertThat(AttachmentText.toMarkdown(file, info(file, "part", type, null), new Pandoc("unused"))).contains(converted);
-        assertThat(AttachmentText.toMarkdown(file, info(file, null, type, null), new Pandoc("unused"))).contains(converted);
+        assertThat(AttachmentText.toMarkdown(file, info(file, "part", type, null), new Pandoc("unused"), INDEXING)).contains(converted);
+        assertThat(AttachmentText.toMarkdown(file, info(file, null, type, null), new Pandoc("unused"), INDEXING)).contains(converted);
         assertThat(Files.readAllBytes(file)).isEqualTo(data);
         assertThat(Files.getLastModifiedTime(file)).isEqualTo(timestamp);
         return converted;
@@ -403,7 +424,7 @@ class AttachmentTextTest {
             var original = Files.readAllBytes(file);
             var timestamp = Files.getLastModifiedTime(file);
             assertThat(XlsText.extract(file)).isEmpty();
-            assertThat(AttachmentText.toMarkdown(file, info(file, null, "application/vnd.ms-excel", null), pandoc)).isEmpty();
+            assertThat(AttachmentText.toMarkdown(file, info(file, null, "application/vnd.ms-excel", null), pandoc, INDEXING)).isEmpty();
             assertThat(Files.readAllBytes(file)).isEqualTo(original);
             assertThat(Files.getLastModifiedTime(file)).isEqualTo(timestamp);
         }
@@ -427,7 +448,7 @@ class AttachmentTextTest {
             var original = Files.readAllBytes(file);
             var timestamp = Files.getLastModifiedTime(file);
             assertThat(PptText.extract(file)).isEmpty();
-            assertThat(AttachmentText.toMarkdown(file, info(file, null, "application/vnd.ms-powerpoint", null), pandoc)).isEmpty();
+            assertThat(AttachmentText.toMarkdown(file, info(file, null, "application/vnd.ms-powerpoint", null), pandoc, INDEXING)).isEmpty();
             assertThat(Files.readAllBytes(file)).isEqualTo(original);
             assertThat(Files.getLastModifiedTime(file)).isEqualTo(timestamp);
         }
@@ -437,22 +458,22 @@ class AttachmentTextTest {
         for (String extension : new String[]{"doc", "xls", "ppt"}) {
             Path file = dir.resolve("broken." + extension);
             Files.writeString(file, "Malformed binary document");
-            assertThat(AttachmentText.toMarkdown(file, info(file, null, "text/plain", null), pandoc)).isEmpty();
+            assertThat(AttachmentText.toMarkdown(file, info(file, null, "text/plain", null), pandoc, INDEXING)).isEmpty();
             try (var sparse = FileChannel.open(file, StandardOpenOption.WRITE)) {
                 sparse.position(20L * 1024 * 1024);
                 sparse.write(ByteBuffer.wrap(new byte[]{1}));
             }
-            assertThat(AttachmentText.toMarkdown(file, info(file, null, "text/plain", null), pandoc)).isEmpty();
+            assertThat(AttachmentText.toMarkdown(file, info(file, null, "text/plain", null), pandoc, INDEXING)).isEmpty();
         }
         Path blank = dir.resolve("blank.doc");
         Files.write(blank, LegacyOfficeFixtures.doc(""));
-        assertThat(AttachmentText.toMarkdown(blank, info(blank, null, "application/msword", null), pandoc)).isEmpty();
+        assertThat(AttachmentText.toMarkdown(blank, info(blank, null, "application/msword", null), pandoc, INDEXING)).isEmpty();
         blank = dir.resolve("blank.xls");
         try (var workbook = new HSSFWorkbook(); var output = Files.newOutputStream(blank)) { workbook.write(output); }
-        assertThat(AttachmentText.toMarkdown(blank, info(blank, null, "application/vnd.ms-excel", null), pandoc)).isEmpty();
+        assertThat(AttachmentText.toMarkdown(blank, info(blank, null, "application/vnd.ms-excel", null), pandoc, INDEXING)).isEmpty();
         blank = dir.resolve("blank.ppt");
         try (var slides = new HSLFSlideShow(); var output = Files.newOutputStream(blank)) { slides.write(output); }
-        assertThat(AttachmentText.toMarkdown(blank, info(blank, null, "application/vnd.ms-powerpoint", null), pandoc)).isEmpty();
+        assertThat(AttachmentText.toMarkdown(blank, info(blank, null, "application/vnd.ms-powerpoint", null), pandoc, INDEXING)).isEmpty();
 
         Path encrypted = dir.resolve("encrypted.xls");
         // A fresh test-only key lives in memory; the reader never receives it.
@@ -463,18 +484,18 @@ class AttachmentTextTest {
         } finally { Biff8EncryptionKey.setCurrentUserPassword(null); }
         var original = Files.readAllBytes(encrypted);
         var timestamp = Files.getLastModifiedTime(encrypted);
-        assertThat(AttachmentText.toMarkdown(encrypted, info(encrypted, null, "application/vnd.ms-excel", null), pandoc)).isEmpty();
+        assertThat(AttachmentText.toMarkdown(encrypted, info(encrypted, null, "application/vnd.ms-excel", null), pandoc, INDEXING)).isEmpty();
         assertThat(Files.readAllBytes(encrypted)).isEqualTo(original);
         assertThat(Files.getLastModifiedTime(encrypted)).isEqualTo(timestamp);
 
         Path container = dir.resolve("conflict.doc");
         Files.writeString(container, "Content-Type: text/plain; charset=UTF-8\r\n\r\nEML body");
-        assertThat(AttachmentText.toMarkdown(container, info(container, null, "message/rfc822", null), pandoc)).contains("EML body");
+        assertThat(AttachmentText.toMarkdown(container, info(container, null, "message/rfc822", null), pandoc, INDEXING)).contains("EML body");
         Files.write(container, msg("MSG subject", "MSG body"));
-        assertThat(AttachmentText.toMarkdown(container, info(container, null, "application/vnd.ms-outlook", null), pandoc))
+        assertThat(AttachmentText.toMarkdown(container, info(container, null, "application/vnd.ms-outlook", null), pandoc, INDEXING))
                 .hasValueSatisfying(t -> assertThat(t).contains("MSG body"));
         Files.write(container, LegacyOfficeFixtures.zip("inside.xls", LegacyOfficeFixtures.xls("cell")));
-        assertThat(AttachmentText.toMarkdown(container, info(container, null, "application/zip", null), pandoc)).isEmpty();
+        assertThat(AttachmentText.toMarkdown(container, info(container, null, "application/zip", null), pandoc, INDEXING)).isEmpty();
     }
 
     @Test void largerThanTheLimitHasNoText() throws Exception {
@@ -485,7 +506,7 @@ class AttachmentTextTest {
             sparse.write(ByteBuffer.wrap(new byte[]{1}));
         }
         // Invalid charset would fail if the converter attempted to decode this file.
-        assertThat(AttachmentText.toMarkdown(file, info(file, null, "text/plain", "invalid-charset"), pandoc)).isEmpty();
+        assertThat(AttachmentText.toMarkdown(file, info(file, null, "text/plain", "invalid-charset"), pandoc, INDEXING)).isEmpty();
     }
 
     @Test void brokenFileHasNoText() throws Exception {
@@ -493,19 +514,19 @@ class AttachmentTextTest {
         for (String name : new String[]{"broken.docx", "broken.pdf", "broken.xlsx", "broken.pptx"}) {
             Path file = dir.resolve(name);
             Files.writeString(file, "garbage bytes");
-            assertThat(AttachmentText.toMarkdown(file, info(file, name, "application/octet-stream", null), pandoc)).isEmpty();
+            assertThat(AttachmentText.toMarkdown(file, info(file, name, "application/octet-stream", null), pandoc, INDEXING)).isEmpty();
         }
     }
 
     @Test void blankTextHasNoText() throws Exception {
         Path file = dir.resolve("blank.txt");
         Files.writeString(file, " \t\r\n");
-        assertThat(AttachmentText.toMarkdown(file, info(file, null, "text/plain", null), pandoc)).isEmpty();
+        assertThat(AttachmentText.toMarkdown(file, info(file, null, "text/plain", null), pandoc, INDEXING)).isEmpty();
         Path pdf = dir.resolve("blank.pdf");
         try (var doc = new PDDocument()) { doc.addPage(new PDPage()); doc.save(pdf.toFile()); }
-        assertThat(AttachmentText.toMarkdown(pdf, info(pdf, null, "application/pdf", null), pandoc)).isEmpty();
+        assertThat(AttachmentText.toMarkdown(pdf, info(pdf, null, "application/pdf", null), pandoc, INDEXING)).isEmpty();
         Path pptx = dir.resolve("blank.pptx");
         try (var doc = new XMLSlideShow(); var out = Files.newOutputStream(pptx)) { doc.createSlide(); doc.write(out); }
-        assertThat(AttachmentText.toMarkdown(pptx, info(pptx, null, "application/octet-stream", null), pandoc)).isEmpty();
+        assertThat(AttachmentText.toMarkdown(pptx, info(pptx, null, "application/octet-stream", null), pandoc, INDEXING)).isEmpty();
     }
 }

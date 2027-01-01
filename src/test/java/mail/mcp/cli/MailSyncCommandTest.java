@@ -1,9 +1,9 @@
 package mail.mcp.cli;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.MailMcpProperties;
 import mail.mcp.connections.MailConnection;
 import mail.mcp.connections.MailConnectionFactory;
-import mail.mcp.embedding.EmbeddingService;
 import mail.mcp.embedding.TestEmbeddings;
 import mail.mcp.index.MailIndex;
 import mail.mcp.source.ews.EwsAuthenticationException;
@@ -28,6 +28,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.stream.IntStream;
 
+import static mail.mcp.TestSettings.INDEXING;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class MailSyncCommandTest {
@@ -36,12 +37,12 @@ class MailSyncCommandTest {
     private final MailConnectionFactory neverConnect = d -> { throw new AssertionError("Must not connect"); };
 
     private MailMcpProperties properties() {
-        return new MailMcpProperties(temp.toString(), null, false, "none", "cpu");
+        return TestSettings.properties(temp.toString(), "none", "cpu");
     }
 
     private int run(MailConnectionFactory factory, String... args) {
         return new MailSyncCommand(CliFixtures.registry(properties(), factory), CliFixtures.MAPPER,
-                () -> new mail.mcp.convert.Pandoc("pandoc"), EmbeddingService.disabled()).run(args,
+                () -> new mail.mcp.convert.Pandoc("pandoc"), TestSettings.disabled(), INDEXING).run(args,
                 new PrintStream(output, true, StandardCharsets.UTF_8));
     }
 
@@ -126,10 +127,10 @@ class MailSyncCommandTest {
         imapConnection();
         var command = new MailSyncCommand(CliFixtures.registry(properties(), neverConnect), CliFixtures.MAPPER,
                 () -> { throw new mail.mcp.convert.PandocException("pandoc not found on PATH"); },
-                EmbeddingService.disabled());
+                TestSettings.disabled(), INDEXING);
         assertThat(command.run(new String[]{"test"}, new PrintStream(output, true, StandardCharsets.UTF_8)))
                 .isEqualTo(2);
-        assertThat(output()).contains("RESULT: FAILED (pandoc not found; install pandoc and put it on PATH)");
+        assertThat(output()).contains("RESULT: FAILED (pandoc not found; check PATH or mail-mcp.conversion.pandoc-executable)");
         assertThat(temp.resolve("test/index")).doesNotExist();
     }
 
@@ -205,7 +206,7 @@ class MailSyncCommandTest {
         var backend = new TestEmbeddings.FakeBackend();
         backend.dimension = 4;
         var loads = new java.util.concurrent.atomic.AtomicInteger();
-        var properties = new MailMcpProperties(temp.toString(), null, false, TestEmbeddings.MODEL_ID, "cpu");
+        var properties = TestSettings.properties(temp.toString(), TestEmbeddings.MODEL_ID, "cpu");
         try (var embeddings = properties.embeddingService((dir, spec, device, nativeCache) -> {
             loads.incrementAndGet();
             return backend;
@@ -217,7 +218,7 @@ class MailSyncCommandTest {
                 return new MailConnection(d, () -> source);
             };
             assertThat(new MailSyncCommand(CliFixtures.registry(properties, factory), CliFixtures.MAPPER,
-                    () -> new mail.mcp.convert.Pandoc("unused"), embeddings).run(new String[] {"test"},
+                    () -> new mail.mcp.convert.Pandoc("unused"), embeddings, INDEXING).run(new String[] {"test"},
                     new PrintStream(output, true, StandardCharsets.UTF_8))).isZero();
             assertThat(loads.get()).isEqualTo(1);
             assertThat(output()).contains("  Embedded 0 chunks (0 truncated)");

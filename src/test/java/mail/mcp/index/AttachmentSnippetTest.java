@@ -1,5 +1,6 @@
 package mail.mcp.index;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.mime.MimeReader;
 import mail.mcp.model.MessageMeta;
@@ -17,6 +18,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
+import static mail.mcp.TestSettings.INDEXING;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class AttachmentSnippetTest {
@@ -156,7 +158,7 @@ class AttachmentSnippetTest {
                 "Content-Type: application/zip\r\nContent-Disposition: attachment; filename=archive.zip\r\n"
                         + "Content-Transfer-Encoding: base64\r\n\r\n"
                         + java.util.Base64.getEncoder().encodeToString(bytes.toByteArray()));
-        var result = new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("unused"))
+        var result = new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("unused"), INDEXING)
                 .process(meta(key, "f1"));
         try (var writer = MailIndex.openWriter(dir)) {
             writer.put(result.meta(), result.message(), result.chunks());
@@ -178,7 +180,7 @@ class AttachmentSnippetTest {
             String key = store.newKey();
             var directory = store.createMessageDir(key);
             Files.copy(mail.mcp.OutlookFixtures.fixture(id), directory.resolve(MessageStore.MESSAGE_FILE));
-            var processed = new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("pandoc"))
+            var processed = new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("pandoc"), INDEXING)
                     .process(meta(key, "f1"));
             try (var writer = MailIndex.openWriter(dir)) {
                 writer.put(processed.meta(), processed.message(), processed.chunks());
@@ -207,7 +209,7 @@ class AttachmentSnippetTest {
         var directory = store.createMessageDir(key);
         var eml = directory.resolve(MessageStore.MESSAGE_FILE);
         Files.write(eml, mail.mcp.OutlookFixtures.eml("message.msg", "application/vnd.ms-outlook", msg));
-        var processed = new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("unused"))
+        var processed = new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("unused"), INDEXING)
                 .process(meta(key, "f1"));
         assertThat(processed.meta().state()).isEqualTo(MessageState.CONVERTED);
         assertThat(processed.message().attachments()).extracting(a -> a.file())
@@ -259,11 +261,11 @@ class AttachmentSnippetTest {
         Files.writeString(mime, eml, StandardCharsets.UTF_8);
         var message = MimeReader.read(mime, null).message();
         var attachments = Files.createDirectory(directory.resolve(MessageStore.ATTACHMENTS_DIR));
-        var chunks = new ArrayList<>(mail.mcp.convert.MarkdownChunker.split(null, body));
+        var chunks = new ArrayList<>(mail.mcp.convert.MarkdownChunker.split(null, body, TestSettings.CHUNK_SIZE));
         for (int i = 0; i < parts.length; i++) {
             String file = message.attachments().get(i).file();
             Files.writeString(attachments.resolve(file), parts[i].text());
-            chunks.addAll(mail.mcp.convert.MarkdownChunker.split(file, parts[i].text()));
+            chunks.addAll(mail.mcp.convert.MarkdownChunker.split(file, parts[i].text(), TestSettings.CHUNK_SIZE));
         }
         try (var writer = MailIndex.openWriter(dir)) {
             writer.put(meta(key, folder), message, chunks);

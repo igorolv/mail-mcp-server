@@ -4,6 +4,8 @@ import mail.mcp.connections.AuthKind;
 import mail.mcp.connections.Secret;
 import mail.mcp.source.oauth.google.GoogleOAuthSettings;
 
+import java.time.Duration;
+
 /**
  * Settings of one IMAP mailbox, using implicit TLS with an app password or Gmail OAuth2.
  *
@@ -23,12 +25,11 @@ public record ImapSettings(
         AuthKind auth,
         String username,
         Secret password,
-        GoogleOAuthSettings oauth2
+        GoogleOAuthSettings oauth2,
+        Duration connectTimeout,
+        Duration readTimeout,
+        Duration writeTimeout
 ) {
-
-    public ImapSettings(String host, int port, boolean tls, AuthKind auth, String username, String password) {
-        this(host, port, tls, auth, username, Secret.of(password), null);
-    }
 
     public static final int DEFAULT_PORT = 993;
 

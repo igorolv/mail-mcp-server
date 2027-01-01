@@ -1,10 +1,10 @@
 package mail.mcp.connections;
 
-import mail.mcp.source.imap.ImapClient;
-import mail.mcp.source.imap.ImapMailSource;
 import mail.mcp.source.ews.EwsClient;
 import mail.mcp.source.ews.EwsMailSource;
 import mail.mcp.source.ews.HttpClient5EwsTransport;
+import mail.mcp.source.imap.ImapClient;
+import mail.mcp.source.imap.ImapMailSource;
 
 /**
  * Builds the lazy session factory of one connection. Split from {@link ConnectionRegistry} so tests can
@@ -20,7 +20,7 @@ public interface MailConnectionFactory {
      *
      * @throws IllegalArgumentException when the entry is unusable or its source is not implemented
      */
-    static MailConnectionFactory standard() {
+    static MailConnectionFactory standard(long maxMimeBytes, int imapFetchSize) {
         return definition -> {
             if (!definition.usable()) {
                 throw new IllegalArgumentException("Connection '" + definition.name() + "' cannot be used: "
@@ -32,8 +32,9 @@ public interface MailConnectionFactory {
             }
             return switch (definition.type()) {
                 case EWS -> new MailConnection(definition,
-                        () -> new EwsMailSource(new EwsClient(new HttpClient5EwsTransport(definition.ews()))));
-                case IMAP -> new MailConnection(definition, () -> new ImapMailSource(new ImapClient(definition.imap())));
+                        () -> new EwsMailSource(new EwsClient(new HttpClient5EwsTransport(definition.ews()), maxMimeBytes)));
+                case IMAP -> new MailConnection(definition, () -> new ImapMailSource(
+                        new ImapClient(definition.imap(), imapFetchSize), maxMimeBytes));
             };
         };
     }

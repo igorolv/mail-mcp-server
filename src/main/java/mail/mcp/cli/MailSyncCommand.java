@@ -10,6 +10,7 @@ import mail.mcp.embedding.ModelUnavailableException;
 import mail.mcp.index.IndexLockedException;
 import mail.mcp.index.MailIndex;
 import mail.mcp.model.FolderProgress;
+import mail.mcp.model.IndexingOptions;
 import mail.mcp.source.ews.EwsAuthenticationException;
 import mail.mcp.source.ews.EwsException;
 import mail.mcp.source.imap.ImapException;
@@ -31,7 +32,8 @@ import java.util.function.Supplier;
 
 /** User-run only: synchronize one connection into local message directories and the catalog. */
 public record MailSyncCommand(ObjectFactory<ConnectionRegistry> registry, ObjectMapper mapper,
-                              Supplier<Pandoc> pandocLocator, EmbeddingService embeddings) implements CliCommand {
+                              Supplier<Pandoc> pandocLocator, EmbeddingService embeddings,
+                              IndexingOptions options) implements CliCommand {
     public static final String MODE = "mail-sync";
 
     /**
@@ -57,18 +59,18 @@ public record MailSyncCommand(ObjectFactory<ConnectionRegistry> registry, Object
         final Pandoc pandoc;
         try { pandoc = pandocLocator.get(); }
         catch (PandocException e) {
-            out.println("RESULT: FAILED (pandoc not found; install pandoc and put it on PATH)");
+            out.println("RESULT: FAILED (" + Pandoc.NOT_FOUND + ")");
             return 2;
         }
         try {
             String expectedVersion = embeddings.enabled() ? embeddings.vectorVersion() : null;
-            MailIndex.requireVectorVersion(selected.connectionDir(), expectedVersion);
+            MailIndex.requireCompatible(selected.connectionDir(), expectedVersion, options.maxChars());
             if (embeddings.enabled()) { embeddings.prepareIndexing(); }
             var connection = registry.getObject().resolve(selected.name());
-            try (MailIndex index = MailIndex.openWriter(selected.connectionDir(), false, expectedVersion);
+            try (MailIndex index = MailIndex.openWriter(selected.connectionDir(), false, expectedVersion, options.maxChars());
                  var source = connection.openSource()) {
                 var store = new MessageStore(selected.connectionDir(), mapper);
-                new SyncRunner(store, index, source, new MessageProcessor(store, pandoc), embeddings)
+                new SyncRunner(store, index, source, new MessageProcessor(store, pandoc, options), embeddings)
                         .run(new SyncListener() {
                     @Override public void checkingLocal(boolean full) {
                         out.println(full ? "  Checking every saved message against the index (last run not recorded as completed)"
@@ -106,7 +108,7 @@ public record MailSyncCommand(ObjectFactory<ConnectionRegistry> registry, Object
         } catch (ModelUnavailableException e) {
             out.println("RESULT: FAILED (" + e.getMessage() + ")");
             return 1;
-        } catch (MailIndex.VectorVersionMismatchException e) {
+        } catch (MailIndex.SettingsMismatchException e) {
             out.println("RESULT: FAILED (" + e.getMessage() + ")");
             return 1;
         } catch (IndexLockedException e) {

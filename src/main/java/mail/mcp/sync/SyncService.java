@@ -8,6 +8,7 @@ import mail.mcp.embedding.ModelUnavailableException;
 import mail.mcp.index.IndexLockedException;
 import mail.mcp.index.MailIndex;
 import mail.mcp.model.FolderProgress;
+import mail.mcp.model.IndexingOptions;
 import mail.mcp.source.MailSource;
 import mail.mcp.store.MessageStore;
 import org.slf4j.Logger;
@@ -25,14 +26,12 @@ public final class SyncService {
     private final Supplier<Pandoc> pandocLocator;
     private final ObjectMapper mapper;
     private final EmbeddingService embeddings;
+    private final IndexingOptions options;
     private final Map<String, Thread> running = new HashMap<>();
 
-    public SyncService(ConnectionRegistry registry, Supplier<Pandoc> pandocLocator, ObjectMapper mapper) {
-        this(registry, pandocLocator, mapper, EmbeddingService.disabled());
-    }
-
     public SyncService(ConnectionRegistry registry, Supplier<Pandoc> pandocLocator, ObjectMapper mapper,
-                       EmbeddingService embeddings) {
+                       EmbeddingService embeddings, IndexingOptions options) {
+        this.options = options;
         this.registry = registry;
         this.pandocLocator = pandocLocator;
         this.mapper = mapper;
@@ -56,7 +55,7 @@ public final class SyncService {
         final Pandoc pandoc;
         try { pandoc = pandocLocator.get(); }
         catch (PandocException e) {
-            throw new IllegalStateException("pandoc not found; install pandoc and put it on PATH");
+            throw new IllegalStateException(Pandoc.NOT_FOUND);
         }
         final String expectedVectorVersion;
         try {
@@ -65,7 +64,7 @@ public final class SyncService {
             throw new IllegalStateException(e.getMessage(), e);
         }
         final MailIndex index;
-        try { index = MailIndex.openWriter(definition.connectionDir(), false, expectedVectorVersion); }
+        try { index = MailIndex.openWriter(definition.connectionDir(), false, expectedVectorVersion, options.maxChars()); }
         catch (IndexLockedException e) {
             return new SyncStart(SyncStart.Status.LOCKED_BY_OTHER_PROCESS, e.getMessage());
         }
@@ -80,7 +79,7 @@ public final class SyncService {
                 String state = "failed";
                 try {
                     try (index; session) {
-                        new SyncRunner(store, index, session, new MessageProcessor(store, pandoc), embeddings)
+                        new SyncRunner(store, index, session, new MessageProcessor(store, pandoc, options), embeddings)
                                 .run(p -> progress.put(p.path(), p));
                     }
                     state = "completed";

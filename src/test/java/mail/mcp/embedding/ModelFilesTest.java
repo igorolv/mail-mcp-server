@@ -1,5 +1,6 @@
 package mail.mcp.embedding;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.connections.AuthKind;
 import mail.mcp.connections.ConnectionDefinition;
@@ -27,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -67,7 +69,7 @@ public class ModelFilesTest {
         try (var server = new LoopbackServer()) {
             server.files.put("/synthetic/repo/resolve/rev-1/onnx/model.onnx", MODEL);
             server.files.put("/synthetic/repo/resolve/rev-1/onnx/tokenizer.json", TOKENIZER);
-            var files = new ModelFiles(server.baseUrl(), HttpClient.newHttpClient());
+            var files = new ModelFiles(server.baseUrl(), HttpClient.newHttpClient(), Duration.ofSeconds(30));
             var spec = fixtureSpec();
             Path dataDir = temp.resolve("manual-built-in");
             Path dir = modelDir(dataDir);
@@ -177,7 +179,7 @@ public class ModelFilesTest {
                 return new MailConnection(d, () -> source);
             });
             var mapper = new JsonConfig().mailMcpObjectMapper();
-            var sync = new SyncService(registry, () -> new Pandoc("unused"), mapper, embeddings);
+            var sync = new SyncService(registry, () -> new Pandoc("unused"), mapper, embeddings, TestSettings.INDEXING);
             assertThat(sync.start("local").status()).isEqualTo(SyncStart.Status.STARTED);
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (sync.runningHere("local") && System.nanoTime() < deadline) { Thread.sleep(10); }
@@ -192,7 +194,7 @@ public class ModelFilesTest {
         try (var server = new LoopbackServer()) {
             server.files.put("/synthetic/repo/resolve/rev-1/onnx/model.onnx", MODEL);
             server.files.put("/synthetic/repo/resolve/rev-1/onnx/tokenizer.json", TOKENIZER);
-            var files = new ModelFiles(server.baseUrl(), HttpClient.newHttpClient());
+            var files = new ModelFiles(server.baseUrl(), HttpClient.newHttpClient(), Duration.ofSeconds(30));
             var spec = fixtureSpec();
             Path dir = modelDir(temp.resolve("corrupt"));
             files.ensureForIndexing(spec, dir);
@@ -273,7 +275,7 @@ public class ModelFilesTest {
 
     public static final class Fetcher {
         public static void main(String[] args) throws Exception {
-            var files = new ModelFiles(args[0], HttpClient.newHttpClient());
+            var files = new ModelFiles(args[0], HttpClient.newHttpClient(), Duration.ofSeconds(30));
             files.ensureForIndexing(fixtureSpec(), Path.of(args[1]));
         }
     }

@@ -1,12 +1,13 @@
 package mail.mcp.index;
 
+import mail.mcp.TestSettings;
 import mail.mcp.model.Address;
 import mail.mcp.model.AttachmentInfo;
+import mail.mcp.model.DateRange;
 import mail.mcp.model.MailMessage;
+import mail.mcp.model.MessageCopy;
 import mail.mcp.model.MessageMeta;
 import mail.mcp.model.MessageState;
-import mail.mcp.model.MessageCopy;
-import mail.mcp.model.DateRange;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -14,6 +15,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 
+import static mail.mcp.TestSettings.CHUNK_SIZE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -70,7 +72,7 @@ class MailIndexReaderTest {
                          String messageId, String from, String subject, String body) {
         writer.put(new MessageMeta(key, folder, "INBOX", key, 0, null, Instant.now(), MessageState.CONVERTED, null),
                 new MailMessage(subject, from == null ? null : List.of(new Address(null, from)), null, null,
-                        date, messageId, null, null, null), mail.mcp.convert.MarkdownChunker.split(null, body));
+                        date, messageId, null, null, null), mail.mcp.convert.MarkdownChunker.split(null, body, CHUNK_SIZE));
     }
 
     @Test void searchGroupsCopiesBeforePagingWithExactTotal() {
@@ -123,7 +125,7 @@ class MailIndexReaderTest {
                 putCopy(writer, "noSubject" + copy, "f1", date, "<Same>", "user@example.com", null, "Needle");
                 putCopy(writer, "blankSubject" + copy, "f1", date, "<Same>", "user@example.com", " ", "Needle");
                 writer.put(new MessageMeta("failed" + copy, "f1", "INBOX", "failed" + copy, 0, null,
-                        Instant.now(), MessageState.FAILED, "Unavailable"), null, mail.mcp.convert.MarkdownChunker.split(null, "Needle"));
+                        Instant.now(), MessageState.FAILED, "Unavailable"), null, mail.mcp.convert.MarkdownChunker.split(null, "Needle", CHUNK_SIZE));
             }
             writer.commit();
             try (var reader = MailIndexReader.open(dir).orElseThrow()) {
@@ -232,7 +234,7 @@ class MailIndexReaderTest {
                            String messageId, String inReplyTo, String... references) {
         writer.put(new MessageMeta(key, folder, "INBOX", key, 0, null, Instant.now(), MessageState.CONVERTED, null),
                 new MailMessage("Same subject", List.of(new Address("Name", "user@example.com")), null, null,
-                        date, messageId, inReplyTo, List.of(references), List.of()), mail.mcp.convert.MarkdownChunker.split(null, "Unused body"));
+                        date, messageId, inReplyTo, List.of(references), List.of()), mail.mcp.convert.MarkdownChunker.split(null, "Unused body", CHUNK_SIZE));
     }
 
     @Test void threadFindsAncestorsDescendantsAndMissingParentSiblings() {
@@ -387,7 +389,7 @@ class MailIndexReaderTest {
     @Test void fullAddressQueryStillFindsTheAddressInTheBody() {
         try (var writer = MailIndex.openWriter(dir)) {
             writer.put(new MessageMeta("a", "f1", "INBOX", "a", 0, null, Instant.now(), MessageState.CONVERTED, null),
-                    null, mail.mcp.convert.MarkdownChunker.split(null, "Contact alice@example.org for details."));
+                    null, mail.mcp.convert.MarkdownChunker.split(null, "Contact alice@example.org for details.", CHUNK_SIZE));
             writer.commit();
             try (var reader = MailIndexReader.open(dir).orElseThrow()) {
                 assertThat(reader.search("alice@example.org", SearchField.ANY, null, 0, 20).hits())
@@ -430,7 +432,7 @@ class MailIndexReaderTest {
     @Test void snippetMarksTheMatch() {
         try (var writer = MailIndex.openWriter(dir)) {
             writer.put(new MessageMeta("a", "f1", "INBOX", "a", 0, null, Instant.now(), MessageState.CONVERTED, null),
-                    null, mail.mcp.convert.MarkdownChunker.split(null, "Обсудим договоры поставки. Reporting results."));
+                    null, mail.mcp.convert.MarkdownChunker.split(null, "Обсудим договоры поставки. Reporting results.", CHUNK_SIZE));
             writer.commit();
             try (var reader = MailIndexReader.open(dir).orElseThrow()) {
                 assertThat(reader.search("договорами", SearchField.BODY, null, 0, 20).hits().getFirst().snippet())
@@ -610,7 +612,7 @@ class MailIndexReaderTest {
             writer.commit();
             try (var reader = MailIndexReader.open(dir).orElseThrow()) {
                 var result = reader.hybrid("zzzznomatch", SearchField.BODY, "f1", 0, 10, null, range,
-                        "user@example.com", new float[] {1, 0, 0, 0});
+                        "user@example.com", new float[] {1, 0, 0, 0}, TestSettings.DEFAULTS.search());
                 assertThat(result.mode()).isEqualTo("hybrid");
                 assertThat(result.totalIsExact()).isFalse();
                 assertThat(result.total()).isOne();
@@ -622,11 +624,11 @@ class MailIndexReaderTest {
 
                 // The same query text differentiates an attachment source only when the field allows it.
                 var any = reader.hybrid("zzzznomatch", SearchField.ANY, "f1", 0, 10, null, range,
-                        "user@example.com", new float[] {1, 0, 0, 0});
+                        "user@example.com", new float[] {1, 0, 0, 0}, TestSettings.DEFAULTS.search());
                 assertThat(any.hits()).extracting(hitInfo -> hitInfo.card().key())
                         .containsExactly("wrongSource", "target");
                 var attachmentOnly = reader.hybrid("zzzznomatch", SearchField.ATTACHMENT_TEXT, "f1", 0, 10, null,
-                        range, "user@example.com", new float[] {1, 0, 0, 0});
+                        range, "user@example.com", new float[] {1, 0, 0, 0}, TestSettings.DEFAULTS.search());
                 assertThat(attachmentOnly.hits()).extracting(hitInfo -> hitInfo.card().key())
                         .containsExactly("wrongSource");
                 assertThat(attachmentOnly.hits().getFirst().snippetAttachmentFile()).isEqualTo("1__vec.txt");
@@ -667,7 +669,7 @@ class MailIndexReaderTest {
                         }).thenComparing(java.util.Comparator.naturalOrder()))
                         .toList();
                 var result = reader.hybrid("needle", SearchField.ANY, null, 0, 100, null,
-                        DateRange.parse(null, null), null, new float[] {1, 0, 0, 0});
+                        DateRange.parse(null, null), null, new float[] {1, 0, 0, 0}, TestSettings.DEFAULTS.search());
                 assertThat(result.mode()).isEqualTo("hybrid");
                 assertThat(result.totalIsExact()).isFalse();
                 assertThat(result.total()).isEqualTo(4);
@@ -714,7 +716,7 @@ class MailIndexReaderTest {
             writer.commit();
             try (var reader = MailIndexReader.open(tieDir).orElseThrow()) {
                 var result = reader.hybrid("needle", SearchField.ANY, null, 0, 10, null,
-                        DateRange.parse(null, null), null, new float[] {1, 0, 0, 0});
+                        DateRange.parse(null, null), null, new float[] {1, 0, 0, 0}, TestSettings.DEFAULTS.search());
                 assertThat(result.total()).isOne();
                 var hit = result.hits().getFirst();
                 assertThat(hit.score()).isCloseTo((float) (2.0 / 21), org.assertj.core.data.Offset.offset(1e-5f));
@@ -724,4 +726,29 @@ class MailIndexReaderTest {
         }
     }
 
+    @Test void configuredHybridLimitsApplyBeforePaging() {
+        var date = Instant.parse("2026-10-26T00:00:00Z");
+        try (var writer = MailIndex.openWriter(dir, false, "test-v1")) {
+            for (int i = 0; i < 4; i++) {
+                putVector(writer, "m" + i, "f1", date, "<m" + i + ">", "user@example.com", "Subject",
+                        "Body " + i, List.of(), List.of(new float[] {1, i}));
+            }
+            writer.commit();
+        }
+        var settings = TestSettings.bind(java.util.Map.of("search.vector-candidates", "3", "search.branch-groups", "2",
+                "search.fused-groups", "1", "search.rrf-k", "3", "search.semantic-snippet-chars", "3")).search();
+        try (var reader = MailIndexReader.open(dir).orElseThrow()) {
+            var range = DateRange.parse(null, null);
+            var result = reader.hybrid("nomatch", SearchField.BODY, null, 0, 10, null, range, null,
+                    new float[] {1, 0}, settings);
+            assertThat(result.total()).isOne();
+            assertThat(result.hits().getFirst().score()).isEqualTo(0.25f);
+            assertThat(result.hits().getFirst().snippet()).isEqualTo("Bod…");
+            for (var limits : List.of(new HybridSearchOptions(2, 4, 4, 20, 300),
+                    new HybridSearchOptions(4, 2, 4, 20, 300))) {
+                assertThat(reader.hybrid("nomatch", SearchField.BODY, null, 0, 10, null, range, null,
+                        new float[] {1, 0}, limits).total()).isEqualTo(2);
+            }
+        }
+    }
 }

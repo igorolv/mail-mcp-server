@@ -1,5 +1,6 @@
 package mail.mcp.index;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.model.MessageMeta;
 import mail.mcp.model.MessageState;
@@ -18,6 +19,8 @@ import java.util.Comparator;
 import java.util.Map;
 import java.util.Set;
 
+import static mail.mcp.TestSettings.CHUNK_SIZE;
+import static mail.mcp.TestSettings.INDEXING;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -60,7 +63,7 @@ class MailIndexTest {
             assertThat(reader.current()).isFalse();
         }
         try (var index = MailIndex.openWriter(connectionDir)) {
-            index.put(meta("a", "f1", "101"), null, mail.mcp.convert.MarkdownChunker.split(null, "договоры писем"));
+            index.put(meta("a", "f1", "101"), null, mail.mcp.convert.MarkdownChunker.split(null, "договоры писем", CHUNK_SIZE));
         }
         try (var directory = FSDirectory.open(connectionDir.resolve("index"));
              var reader = DirectoryReader.open(directory)) {
@@ -87,8 +90,8 @@ class MailIndexTest {
                 Instant.parse("2026-10-25T12:00:00Z"), MessageState.CONVERTED, null, null, null, null,
                 "900", java.util.List.of("Inbox", "My Project"));
         try (var index = MailIndex.openWriter(connectionDir)) {
-            index.put(labelled, null, mail.mcp.convert.MarkdownChunker.split(null, "Body text"));
-            index.put(meta("b", "f1", "102"), null, mail.mcp.convert.MarkdownChunker.split(null, "Body text"));
+            index.put(labelled, null, mail.mcp.convert.MarkdownChunker.split(null, "Body text", CHUNK_SIZE));
+            index.put(meta("b", "f1", "102"), null, mail.mcp.convert.MarkdownChunker.split(null, "Body text", CHUNK_SIZE));
             index.commit();
             assertThat(index.keysByStableId("900")).containsExactly("a");
         }
@@ -254,7 +257,7 @@ class MailIndexTest {
         Files.writeString(store.messageDir(key).resolve(MessageStore.MESSAGE_FILE), "Subject: Saved\r\n\r\nOriginal body");
         Files.writeString(store.messageDir(key).resolve("body.md"), "Saved Markdown");
         try (var index = MailIndex.openWriter(connectionDir)) {
-            var p = new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("unused")).load(old);
+            var p = new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("unused"), INDEXING).load(old);
             index.put(old, p.message(), p.chunks());
         }
         var moved = new MessageMeta(key, "f2", "Archive", "new/ref", old.size(), old.sha256(), old.downloadedAt(),
@@ -263,7 +266,7 @@ class MailIndexTest {
         try (var index = MailIndex.openWriter(connectionDir)) {
             assertThat(index.reconcile(store)).containsExactly(key);
             mail.mcp.sync.SyncRunner.restore(store, index,
-                    new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("unused")));
+                    new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("unused"), INDEXING));
             assertThat(index.folderRefs("f1")).isEmpty();
             assertThat(index.folderRefs("f2")).containsEntry("new/ref", key);
             assertThat(index.reconcile(store)).isEmpty();
@@ -419,7 +422,7 @@ class MailIndexTest {
                 java.util.List.of(new mail.mcp.model.AttachmentInfo("1__part", null, "application/octet-stream", 1, null, false, null, null),
                         new mail.mcp.model.AttachmentInfo("2__file.txt", "file.txt", "text/plain", 1, null, false, null, null)));
         try (var index = MailIndex.openWriter(connectionDir)) {
-            index.put(meta, message, mail.mcp.convert.MarkdownChunker.split(null, "Indexed body"));
+            index.put(meta, message, mail.mcp.convert.MarkdownChunker.split(null, "Indexed body", CHUNK_SIZE));
             index.commit();
         }
         try (var directory = FSDirectory.open(connectionDir.resolve("index"));
@@ -460,7 +463,7 @@ class MailIndexTest {
              var writer = new org.apache.lucene.index.IndexWriter(directory, new org.apache.lucene.index.IndexWriterConfig())) {
             writer.setLiveCommitData(Map.of("schema", "3").entrySet());
         }
-        var processor = new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("unused"));
+        var processor = new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("unused"), INDEXING);
         String unknownKey = store.newKey();
         var unknown = new MessageMeta(unknownKey, "f1", "INBOX", "102", 0, null, meta.downloadedAt(),
                 MessageState.FAILED, "Synthetic failure");
@@ -503,4 +506,24 @@ class MailIndexTest {
         assertThat(Files.readString(store.messageDir(key).resolve("body.md"))).isEqualTo("Saved Markdown");
     }
 
+    @Test void changingChunkSizeRequiresAnExplicitRebuildEvenWithoutVectors() {
+        try (var index = MailIndex.openWriter(connectionDir)) {
+            index.put(meta("a", "f1", "101"), null, java.util.List.of());
+            index.commit();
+        }
+        MailIndex.requireCompatible(connectionDir, null, CHUNK_SIZE);
+        assertThatThrownBy(() -> MailIndex.requireCompatible(connectionDir, null, 512))
+                .isInstanceOf(MailIndex.SettingsMismatchException.class).hasMessageContaining("mail-reindex");
+        assertThatThrownBy(() -> MailIndex.openWriter(connectionDir, false, null, 512))
+                .isInstanceOf(MailIndex.SettingsMismatchException.class);
+        try (var original = MailIndex.openWriter(connectionDir)) {
+            assertThat(original.keys()).containsExactly("a");
+        }
+        try (var rebuilt = MailIndex.openWriter(connectionDir, true, null, 512)) {
+            rebuilt.commit();
+        }
+        MailIndex.requireCompatible(connectionDir, null, 512);
+        assertThatThrownBy(() -> MailIndex.openWriter(connectionDir))
+                .isInstanceOf(MailIndex.SettingsMismatchException.class);
+    }
 }

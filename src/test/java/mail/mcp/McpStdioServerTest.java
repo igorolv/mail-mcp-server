@@ -1,17 +1,16 @@
 package mail.mcp;
 
 import mail.mcp.config.JsonConfig;
+import mail.mcp.convert.Pandoc;
 import mail.mcp.index.MailIndex;
 import mail.mcp.model.LocalFolder;
 import mail.mcp.model.MessageMeta;
 import mail.mcp.model.MessageState;
 import mail.mcp.store.MessageStore;
 import mail.mcp.sync.MessageProcessor;
-import mail.mcp.convert.Pandoc;
-import java.time.Instant;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -24,6 +23,7 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -325,7 +325,7 @@ class McpStdioServerTest {
                                 Instant.now(), MessageState.CONVERTED, null),
                         new mail.mcp.model.MailMessage("Copies", List.of(new mail.mcp.model.Address(null, "user@example.com")),
                                 null, null, Instant.parse("2026-10-26T00:00:00Z"), "<copies@example.com>", null, null, null),
-                        mail.mcp.convert.MarkdownChunker.split(null, "Copyneedle"));
+                        mail.mcp.convert.MarkdownChunker.split(null, "Copyneedle", TestSettings.CHUNK_SIZE));
             }
             liveWriter.commit();
             var groupedSearch = call(requests, io, replies, stderr, stdout, 50, "search",
@@ -382,7 +382,7 @@ class McpStdioServerTest {
                 var meta = new MessageMeta(key, "f1", "INBOX", fixture, 0, null, Instant.now(), MessageState.DOWNLOADED, null, null,
                         fixture.startsWith("M01") ? Boolean.TRUE : null, fixture.startsWith("M01") ? Boolean.FALSE : Boolean.TRUE);
                 store.writeMeta(meta);
-                var processed = new MessageProcessor(store, new Pandoc("unused")).process(meta);
+                var processed = new MessageProcessor(store, new Pandoc("unused"), TestSettings.INDEXING).process(meta);
                 var attachment = processed.message().attachments().getFirst();
                 var chunks = new ArrayList<mail.mcp.model.MailChunk>();
                 chunks.add(new mail.mcp.model.MailChunk(null, 0, null, processed.chunks().getFirst().text() + "\nPassword: " + BODY_SECRET));

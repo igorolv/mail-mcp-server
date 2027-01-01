@@ -1,11 +1,12 @@
 package mail.mcp.source.ews;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.index.MailIndex;
+import mail.mcp.model.FolderProgress;
 import mail.mcp.source.MessageUnavailableException;
 import mail.mcp.source.RemoteFolder;
 import mail.mcp.store.MessageStore;
-import mail.mcp.model.FolderProgress;
 import mail.mcp.sync.SyncRunner;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -18,6 +19,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 
+import static mail.mcp.TestSettings.MAX_MIME;
 import static mail.mcp.source.ews.EwsOperation.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -30,7 +32,7 @@ class EwsMailSourceTest {
     @Test void foldersKeepMailFoldersOnly() {
         var transport = new ScriptedEwsTransport().answer(GET_FOLDER, "getfolder-excluded.xml")
                 .answer(FIND_FOLDER, "findfolder-all.xml");
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             assertThat(source.folders()).containsExactly(INBOX,
                     new RemoteFolder("AAMkSYNTH-projects", "Входящие/Проекты"),
                     new RemoteFolder("AAMkSYNTH-calendar-mail", "Календарь/Архив"));
@@ -42,7 +44,7 @@ class EwsMailSourceTest {
     @Test void foldersBuildFullPathsAndPageTheListing() {
         var transport = new ScriptedEwsTransport().answer(GET_FOLDER, "getfolder-excluded.xml")
                 .answer(FIND_FOLDER, "findfolder-page-1.xml").answer(FIND_FOLDER, "findfolder-page-2.xml");
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             assertThat(source.folders()).containsExactly(INBOX,
                     new RemoteFolder("AAMkSYNTH-projects", "Входящие/Проекты"),
                     new RemoteFolder("AAMkSYNTH-letters", "Входящие/Проекты/Письма"),
@@ -56,7 +58,7 @@ class EwsMailSourceTest {
     @Test void emptyFolderPageEndsTheListing() {
         var transport = new ScriptedEwsTransport().answer(GET_FOLDER, "getfolder-excluded.xml")
                 .answer(FIND_FOLDER, "findfolder-empty.xml");
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             assertThat(source.folders()).isEmpty();
         }
         assertThat(transport.requestCount()).isEqualTo(2);
@@ -65,7 +67,7 @@ class EwsMailSourceTest {
     @Test void firstSyncPagesUntilTheLastItemInRange() {
         var transport = new ScriptedEwsTransport().answer(SYNC_FOLDER_ITEMS, "sync-first-1.xml")
                 .answer(SYNC_FOLDER_ITEMS, "sync-first-2.xml");
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             var changes = source.changes(INBOX, null, Set.of());
             assertThat(changes.added()).containsExactly("AAMkSYNTH-b", "AAMkSYNTH-a", "AAMkSYNTH-c");
             assertThat(changes.removed()).isEmpty();
@@ -80,7 +82,7 @@ class EwsMailSourceTest {
     @Test void firstSyncSkipsKnownAndRemovesUnlisted() {
         var transport = new ScriptedEwsTransport().answer(SYNC_FOLDER_ITEMS, "sync-first-1.xml")
                 .answer(SYNC_FOLDER_ITEMS, "sync-first-2.xml");
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             var changes = source.changes(INBOX, null, Set.of("AAMkSYNTH-a", "z-unlisted", "a-unlisted"));
             assertThat(changes.added()).containsExactly("AAMkSYNTH-b", "AAMkSYNTH-c");
             assertThat(changes.removed()).containsExactly("a-unlisted", "z-unlisted");
@@ -91,7 +93,7 @@ class EwsMailSourceTest {
     @Test void laterSyncTurnsDeletesIntoRemovedRefs() {
         var transport = new ScriptedEwsTransport().answer(SYNC_FOLDER_ITEMS, "sync-later-1.xml")
                 .answer(SYNC_FOLDER_ITEMS, "sync-later-2.xml");
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             var changes = source.changes(INBOX, "old-state",
                     Set.of("AAMkSYNTH-z-known", "AAMkSYNTH-a-known", "AAMkSYNTH-still-here"));
             assertThat(changes.added()).containsExactly("AAMkSYNTH-new-b", "AAMkSYNTH-new-a");
@@ -105,7 +107,7 @@ class EwsMailSourceTest {
     @Test void invalidSyncStateStartsOverWithoutReset() {
         var transport = new ScriptedEwsTransport().answer(SYNC_FOLDER_ITEMS, "sync-invalid-state.xml")
                 .answer(SYNC_FOLDER_ITEMS, "sync-changes.xml");
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             var changes = source.changes(INBOX, "invalid-state", Set.of("AAMkSYNTH-a", "AAMkSYNTH-gone"));
             assertThat(changes.added()).containsExactly("AAMkSYNTH-b");
             assertThat(changes.removed()).containsExactly("AAMkSYNTH-gone");
@@ -121,20 +123,20 @@ class EwsMailSourceTest {
     @Test void invalidSyncStateOnALaterPageOrWithoutCursorPropagates() {
         var later = new ScriptedEwsTransport().answer(SYNC_FOLDER_ITEMS, "sync-first-1.xml")
                 .answer(SYNC_FOLDER_ITEMS, "sync-invalid-state.xml");
-        try (var source = new EwsMailSource(new EwsClient(later))) {
+        try (var source = new EwsMailSource(new EwsClient(later, MAX_MIME))) {
             assertThatThrownBy(() -> source.changes(INBOX, "old-state", Set.of()))
                     .isInstanceOf(EwsResponseException.class);
         }
         assertThat(later.requestCount()).isEqualTo(2);
         var first = new ScriptedEwsTransport().answer(SYNC_FOLDER_ITEMS, "sync-invalid-state.xml");
-        try (var source = new EwsMailSource(new EwsClient(first))) {
+        try (var source = new EwsMailSource(new EwsClient(first, MAX_MIME))) {
             assertThatThrownBy(() -> source.changes(INBOX, null, Set.of()))
                     .isInstanceOf(EwsResponseException.class);
         }
         assertThat(first.requestCount()).isEqualTo(1);
         var twice = new ScriptedEwsTransport().answer(SYNC_FOLDER_ITEMS, "sync-invalid-state.xml")
                 .answer(SYNC_FOLDER_ITEMS, "sync-invalid-state.xml");
-        try (var source = new EwsMailSource(new EwsClient(twice))) {
+        try (var source = new EwsMailSource(new EwsClient(twice, MAX_MIME))) {
             assertThatThrownBy(() -> source.changes(INBOX, "invalid-state", Set.of()))
                     .isInstanceOf(EwsResponseException.class);
         }
@@ -163,7 +165,7 @@ class EwsMailSourceTest {
             @Override public int requestCount() { return batches.size(); }
             @Override public void close() { }
         };
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             var refs = java.util.stream.IntStream.rangeClosed(1, 205).mapToObj(i -> "id" + i).toList();
             var result = source.metadata(INBOX, "opaque", refs);
             assertThat(result).isEmpty();
@@ -178,7 +180,7 @@ class EwsMailSourceTest {
                 new EwsResponseException(GET_ITEM, "ErrorAccessDenied", "Synthetic denied"),
                 new EwsTransportException("Synthetic connection failure", null))) {
             var transport = new ScriptedEwsTransport().fail(GET_ITEM, error);
-            try (var source = new EwsMailSource(new EwsClient(transport))) {
+            try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
                 assertThatThrownBy(() -> source.metadata(INBOX, "cursor", List.of("one", "two"))).isSameAs(error);
             }
             assertThat(transport.requestCount()).isEqualTo(1);
@@ -190,7 +192,7 @@ class EwsMailSourceTest {
         var transport = new ScriptedEwsTransport().answer(GET_ITEM, "getitem-mime.xml");
         Path target = temp.resolve("message.eml");
         byte[] expected = EwsResponseReaderTest.fixtureBytes("sample.eml");
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             var result = source.download(INBOX, "AAMkSYNTH-a", target);
             assertThat(Files.readAllBytes(target)).isEqualTo(expected);
             assertThat(result.size()).isEqualTo(expected.length);
@@ -203,7 +205,7 @@ class EwsMailSourceTest {
     @Test void missingItemIsGone() {
         var transport = new ScriptedEwsTransport().answer(GET_ITEM, "getitem-error-not-found.xml")
                 .answer(GET_ITEM, "getitem-mime.xml");
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             assertThatThrownBy(() -> source.download(INBOX, "AAMkSYNTH-gone", temp.resolve("gone.eml")))
                     .isInstanceOfSatisfying(MessageUnavailableException.class,
                             e -> assertThat(e.reason()).isEqualTo(MessageUnavailableException.Reason.GONE));
@@ -227,7 +229,7 @@ class EwsMailSourceTest {
 
     @Test void blankRefIsRejectedBeforeAnyRequest() {
         var transport = new ScriptedEwsTransport();
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             assertThatThrownBy(() -> source.download(INBOX, " ", temp.resolve("unused.eml")))
                     .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> source.download(INBOX, null, temp.resolve("unused.eml")))
@@ -240,7 +242,7 @@ class EwsMailSourceTest {
     @Test void signInFailureIsNotRetried() {
         var failure = new EwsAuthenticationException("Synthetic rejected sign-in", "NTLM");
         var transport = new ScriptedEwsTransport().fail(SYNC_FOLDER_ITEMS, failure);
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             assertThatThrownBy(() -> source.changes(INBOX, null, Set.of())).isSameAs(failure);
         }
         assertThat(transport.requestCount()).isEqualTo(1);
@@ -254,14 +256,14 @@ class EwsMailSourceTest {
                 new EwsTransportException("Synthetic transport failure", null),
                 new EwsResponseException(SYNC_FOLDER_ITEMS, "ErrorAccessDenied", "Synthetic denied"))) {
             var transport = new ScriptedEwsTransport().fail(SYNC_FOLDER_ITEMS, failure);
-            try (var source = new EwsMailSource(new EwsClient(transport))) {
+            try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
                 assertThatThrownBy(() -> source.changes(INBOX, "previous", Set.of())).isSameAs(failure);
             }
             assertThat(transport.requestCount()).isEqualTo(1);
         }
         var failure = new EwsResponseException(GET_ITEM, "ErrorAccessDenied", "Synthetic denied");
         var transport = new ScriptedEwsTransport().fail(GET_ITEM, failure);
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             assertThatThrownBy(() -> source.download(INBOX, "AAMkSYNTH-a", temp.resolve("denied.eml")))
                     .isSameAs(failure);
         }
@@ -275,8 +277,8 @@ class EwsMailSourceTest {
                 .answer(GET_ITEM, "getitem-mime.xml").answer(GET_ITEM, "getitem-mime.xml");
         var store = new MessageStore(temp, new JsonConfig().mailMcpObjectMapper());
         List<FolderProgress> progress = new ArrayList<>();
-        try (var index = MailIndex.openWriter(temp); var source = new EwsMailSource(new EwsClient(first))) {
-            new SyncRunner(store, index, source, new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("pandoc"))).run(progress::add);
+        try (var index = MailIndex.openWriter(temp); var source = new EwsMailSource(new EwsClient(first, MAX_MIME))) {
+            new SyncRunner(store, index, source, new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("pandoc"), TestSettings.INDEXING)).run(progress::add);
             assertThat(index.folderRefs("f1")).containsOnlyKeys("AAMkSYNTH-b", "AAMkSYNTH-a");
         }
         assertThat(progress).containsExactly(new FolderProgress("Входящие", 2, 0, 0, false, true));
@@ -292,8 +294,8 @@ class EwsMailSourceTest {
         var second = new ScriptedEwsTransport().answer(GET_FOLDER, "getfolder-excluded.xml")
                 .answer(FIND_FOLDER, "findfolder-inbox.xml").answer(SYNC_FOLDER_ITEMS, "sync-empty.xml");
         progress.clear();
-        try (var index = MailIndex.openWriter(temp); var source = new EwsMailSource(new EwsClient(second))) {
-            new SyncRunner(store, index, source, new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("pandoc"))).run(progress::add);
+        try (var index = MailIndex.openWriter(temp); var source = new EwsMailSource(new EwsClient(second, MAX_MIME))) {
+            new SyncRunner(store, index, source, new mail.mcp.sync.MessageProcessor(store, new mail.mcp.convert.Pandoc("pandoc"), TestSettings.INDEXING)).run(progress::add);
             assertThat(index.folderRefs("f1")).containsOnlyKeys("AAMkSYNTH-b", "AAMkSYNTH-a");
         }
         assertThat(progress).containsExactly(new FolderProgress("Входящие", 0, 0, 0, false, true));
@@ -307,7 +309,7 @@ class EwsMailSourceTest {
     @Test void knownItemFlagsComeFromSyncChangesAndUpdatedItemsOnly() {
         var transport = new ScriptedEwsTransport().answer(SYNC_FOLDER_ITEMS, "sync-flag-changes.xml")
                 .answer(GET_ITEM, "getitem-metadata-flag.xml");
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             var changes = source.changes(INBOX, "state", Set.of("AAMkSYNTH-a", "AAMkSYNTH-b"));
             assertThat(changes.added()).isEmpty();
             assertThat(changes.removed()).isEmpty();
@@ -328,7 +330,7 @@ class EwsMailSourceTest {
         var transport = new ScriptedEwsTransport().answer(GET_ITEM, "getitem-metadata-categories.xml")
                 .answer(SYNC_FOLDER_ITEMS, "sync-flag-changes.xml")
                 .answer(GET_ITEM, "getitem-metadata-flag.xml");
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             var added = source.metadata(INBOX, "state", List.of("AAMkSYNTH-a", "AAMkSYNTH-b", "AAMkSYNTH-c"));
             assertThat(added.get("AAMkSYNTH-a").labels()).containsExactly(" Project & Review ", "Срочно", "project", "Срочно", "");
             assertThat(added.get("AAMkSYNTH-b").labels()).isEmpty();
@@ -356,7 +358,7 @@ class EwsMailSourceTest {
     @Test void invalidSyncStateReportsRescanWithoutResetOrKnownDownloads() {
         var transport = new ScriptedEwsTransport().answer(SYNC_FOLDER_ITEMS, "sync-invalid-state.xml")
                 .answer(SYNC_FOLDER_ITEMS, "sync-changes.xml");
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             var changes = source.changes(INBOX, "invalid", Set.of("AAMkSYNTH-a"));
             assertThat(changes.rescanned()).isTrue();
             assertThat(changes.reset()).isFalse();
@@ -367,7 +369,7 @@ class EwsMailSourceTest {
 
     @Test void initialFullSyncIsNotARescan() {
         var transport = new ScriptedEwsTransport().answer(SYNC_FOLDER_ITEMS, "sync-changes.xml");
-        try (var source = new EwsMailSource(new EwsClient(transport))) {
+        try (var source = new EwsMailSource(new EwsClient(transport, MAX_MIME))) {
             assertThat(source.changes(INBOX, null, Set.of()).rescanned()).isFalse();
         }
     }

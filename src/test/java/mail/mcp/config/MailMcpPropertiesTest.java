@@ -1,17 +1,17 @@
 package mail.mcp.config;
 
+import mail.mcp.TestSettings;
 import mail.mcp.embedding.EmbeddingService;
 import mail.mcp.embedding.ModelCatalog;
 import mail.mcp.embedding.ModelUnavailableException;
 import mail.mcp.embedding.OnnxDevice;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.springframework.boot.context.properties.bind.Binder;
-import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -21,12 +21,11 @@ class MailMcpPropertiesTest {
     @TempDir Path temp;
 
     private MailMcpProperties bind(String key, String value) {
-        return new Binder(new MapConfigurationPropertySource(Map.of("mail-mcp." + key, value)))
-                .bind("mail-mcp", MailMcpProperties.class).get();
+        return TestSettings.bind(Map.of(key, value));
     }
 
     @Test void redactionSetting() {
-        assertThat(new MailMcpProperties(null, null).redactSecrets()).isFalse();
+        assertThat(TestSettings.DEFAULTS.redactSecrets()).isFalse();
         assertThat(bind("redact-secrets", "true").redactSecrets()).isTrue();
         assertThat(bind("redact-secrets", "false").redactSecrets()).isFalse();
         assertThatThrownBy(() -> bind("redact-secrets", "invalid"))
@@ -40,7 +39,7 @@ class MailMcpPropertiesTest {
                     .contains("onnx-device: ${MAIL_MCP_ONNX_DEVICE:auto}");
         }
 
-        var defaultService = new MailMcpProperties(temp.toString(), null).embeddingService();
+        var defaultService = TestSettings.properties(temp.toString(), null).embeddingService();
         assertThat(defaultService.enabled()).isTrue();
         assertThat(defaultService.modelId()).isEqualTo(ModelCatalog.DEFAULT_MODEL);
         assertThat(defaultService.device().mode()).isEqualTo(OnnxDevice.Mode.AUTO);
@@ -50,9 +49,7 @@ class MailMcpPropertiesTest {
         assertThat(defaultService.spec().vectorVersion()).isEqualTo("user2-small-v1");
         assertThat(temp.resolve("models")).doesNotExist();
 
-        var custom = new Binder(new MapConfigurationPropertySource(Map.of(
-                "mail-mcp.embedding-model", "my_model-2.0", "mail-mcp.onnx-device", "cuda:1")))
-                .bind("mail-mcp", MailMcpProperties.class).get();
+        var custom = TestSettings.properties(temp.toString(), "my_model-2.0", "cuda:1");
         assertThat(custom.embeddingModel()).isEqualTo("my_model-2.0");
         assertThat(custom.onnxDevice()).isEqualTo("cuda:1");
         try (var service = custom.embeddingService()) {
@@ -66,7 +63,7 @@ class MailMcpPropertiesTest {
         for (String invalid : new String[] {"", " ", "../model", "a/b", "a\\b", "..", ".", "bad id", "bad:id", "a..b", "-x"}) {
             assertThatThrownBy(() -> bind("embedding-model", invalid).embeddingService())
                     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("embedding model");
-            assertThatThrownBy(() -> new EmbeddingService(temp, invalid, "cpu", new mail.mcp.embedding.ModelFiles(),
+            assertThatThrownBy(() -> new EmbeddingService(temp, invalid, "cpu", TestSettings.modelFiles(),
                     (dir, spec, device, nativeCache) -> { throw new AssertionError("must not load"); }))
                     .isInstanceOf(IllegalArgumentException.class);
         }
@@ -75,7 +72,7 @@ class MailMcpPropertiesTest {
                     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("ONNX device");
         }
 
-        try (var disabled = new MailMcpProperties(temp.toString(), null, false, "none", "auto").embeddingService()) {
+        try (var disabled = TestSettings.properties(temp.toString(), "none", "auto").embeddingService()) {
             assertThat(disabled.enabled()).isFalse();
             assertThat(disabled.modelId()).isNull();
             disabled.prepareIndexing();
@@ -86,5 +83,33 @@ class MailMcpPropertiesTest {
         }
         assertThat(Files.exists(temp.resolve("models"))).isFalse();
         assertThat(System.getProperty("DJL_CACHE_DIR")).isNull();
+    }
+
+    @Test void bindsProcessingSettingsAndRejectsInvalidLimits() {
+        var settings = TestSettings.bind(Map.of(
+                "sync.max-message-size", "8MB", "sync.imap-fetch-size", "32KB",
+                "model-download.connect-timeout", "6s", "model-download.request-timeout", "2m",
+                "chunking.max-chars", "512", "indexing.commit-interval", "3",
+                "conversion.max-attachment-size", "4MB", "conversion.max-xlsx-size", "1MB",
+                "conversion.pandoc-executable", "missing-synthetic-pandoc"));
+        assertThat(settings.sync().maxMessageSize().toBytes()).isEqualTo(8L << 20);
+        assertThat(settings.sync().imapFetchSize().toBytes()).isEqualTo(32L << 10);
+        assertThat(settings.modelDownload().connectTimeout()).hasSeconds(6);
+        assertThat(settings.modelDownload().requestTimeout()).hasMinutes(2);
+        var config = new SyncConfig();
+        var options = config.indexingOptions(settings);
+        assertThat(options.maxChars()).isEqualTo(512);
+        assertThat(options.commitDue(2)).isFalse();
+        assertThat(options.commitDue(3)).isTrue();
+        assertThat(options.maxAttachmentBytes()).isEqualTo(4L << 20);
+        assertThat(options.maxXlsxBytes()).isEqualTo(1L << 20);
+        assertThatThrownBy(config.pandocLocator(settings)::get).isInstanceOf(mail.mcp.convert.PandocException.class);
+        for (String key : List.of("search.vector-candidates", "search.branch-groups", "search.fused-groups",
+                "search.semantic-snippet-chars", "chunking.max-chars", "indexing.commit-interval",
+                "sync.max-message-size", "sync.imap-fetch-size", "conversion.max-xlsx-size",
+                "conversion.max-attachment-size", "model-download.connect-timeout", "model-download.request-timeout")) {
+            assertThatThrownBy(() -> bind(key, "0")).as(key).hasRootCauseInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> bind("search.rrf-k", "-1")).hasRootCauseInstanceOf(IllegalArgumentException.class);
     }
 }

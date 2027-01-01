@@ -1,19 +1,20 @@
 package mail.mcp.tools;
 
+import mail.mcp.api.MessageCopyInfo;
 import mail.mcp.api.SearchHitInfo;
 import mail.mcp.api.SearchResult;
-import mail.mcp.api.MessageCopyInfo;
 import mail.mcp.api.SenderFolderInfo;
 import mail.mcp.api.SenderInfo;
 import mail.mcp.api.SummarizeSendersResult;
 import mail.mcp.connections.ConnectionRegistry;
 import mail.mcp.embedding.EmbeddingService;
 import mail.mcp.embedding.ModelUnavailableException;
+import mail.mcp.index.HybridSearchOptions;
 import mail.mcp.index.MailIndexReader;
 import mail.mcp.index.SearchField;
+import mail.mcp.model.DateRange;
 import mail.mcp.model.SearchResults;
 import mail.mcp.model.SenderSummary;
-import mail.mcp.model.DateRange;
 import mail.mcp.redaction.SecretRedactor;
 import mail.mcp.store.MessageStore;
 import org.slf4j.Logger;
@@ -21,7 +22,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
 import org.springframework.stereotype.Service;
-import org.springframework.beans.factory.annotation.Autowired;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
@@ -35,22 +35,11 @@ public class SearchTools {
     private final ObjectMapper mapper;
     private final SecretRedactor redactor;
     private final EmbeddingService embeddings;
+    private final HybridSearchOptions options;
 
-    public SearchTools(ConnectionRegistry registry, ObjectMapper mapper) {
-        this(registry, mapper, new SecretRedactor(false), EmbeddingService.disabled());
-    }
-
-    public SearchTools(ConnectionRegistry registry, ObjectMapper mapper, SecretRedactor redactor) {
-        this(registry, mapper, redactor, EmbeddingService.disabled());
-    }
-
-    public SearchTools(ConnectionRegistry registry, ObjectMapper mapper, EmbeddingService embeddings) {
-        this(registry, mapper, new SecretRedactor(false), embeddings);
-    }
-
-    @Autowired
     public SearchTools(ConnectionRegistry registry, ObjectMapper mapper, SecretRedactor redactor,
-                       EmbeddingService embeddings) {
+                       EmbeddingService embeddings, HybridSearchOptions options) {
+        this.options = options;
         this.registry = registry;
         this.mapper = mapper;
         this.redactor = redactor;
@@ -96,7 +85,7 @@ public class SearchTools {
             "and synonyms may be missed. If results are sparse, try fewer words, other forms, synonyms " +
             "or the other language in separate calls. An empty result does not prove the mail is absent: " +
             "only synced, indexed content is searched.\n\n" +
-            "Hybrid search covers at most 100 message groups and its total is not exact " +
+            "Hybrid search covers a configured maximum number of message groups and its total is not exact " +
             "(totalIsExact=false); semantic-only snippets are plain context. When hybrid is " +
             "unavailable, an omitted mode falls back to lexical search.\n\n" +
             "Read a hit with getMessage using the same connection and the hit's key. Snippets mark " +
@@ -196,7 +185,7 @@ public class SearchTools {
                             throw new ModelUnavailableException(versionProblem(embeddings, expected, actual));
                         }
                         float[] vector = embeddings.queryVector(query);
-                        results = reader.hybrid(query, group, folder, position, size, outputText, range, from, vector);
+                        results = reader.hybrid(query, group, folder, position, size, outputText, range, from, vector, options);
                     } catch (ModelUnavailableException e) {
                         if (hybridRequested) { throw new IllegalArgumentException(e.getMessage(), e); }
                         results = reader.search(query, group, folder, position, size, outputText, range, from);

@@ -1,5 +1,6 @@
 package mail.mcp.tools;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.connections.AuthKind;
 import mail.mcp.connections.ConnectionDefinition;
@@ -15,6 +16,7 @@ import mail.mcp.model.LocalFolder;
 import mail.mcp.model.MailMessage;
 import mail.mcp.model.MessageMeta;
 import mail.mcp.model.MessageState;
+import mail.mcp.redaction.SecretRedactor;
 import mail.mcp.store.MessageStore;
 import mail.mcp.sync.SyncService;
 import org.apache.lucene.index.IndexWriter;
@@ -24,11 +26,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.nio.file.Path;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 
+import static mail.mcp.TestSettings.CHUNK_SIZE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -44,7 +47,7 @@ class SearchToolsTest {
         var definition = new ConnectionDefinition("local", null, ConnectionType.IMAP, AuthKind.APP_PASSWORD,
                 null, null, dir, null);
         registry = new ConnectionRegistry(List.of(definition), d -> { throw new AssertionError("no source"); });
-        tools = new SearchTools(registry, mapper);
+        tools = new SearchTools(registry, mapper, new SecretRedactor(false), TestSettings.disabled(), TestSettings.DEFAULTS.search());
         store.saveFolders(List.of(new LocalFolder("f1", "INBOX", "INBOX", "7"),
                 new LocalFolder("f2", "Archive", "Archive", null)));
     }
@@ -56,7 +59,7 @@ class SearchToolsTest {
                 new ConnectionDefinition("local", null, ConnectionType.IMAP, AuthKind.APP_PASSWORD, null, null, dir, null),
                 new ConnectionDefinition("other", null, ConnectionType.IMAP, AuthKind.APP_PASSWORD, null, null, otherDir, null)),
                 d -> { throw new AssertionError("no source"); });
-        var search = new SearchTools(copyRegistry, mapper);
+        var search = new SearchTools(copyRegistry, mapper, new SecretRedactor(false), TestSettings.disabled(), TestSettings.DEFAULTS.search());
         var keys = java.util.stream.IntStream.range(1, 5).mapToObj(i -> new java.util.UUID(0, i).toString()).toList();
         var message = new MailMessage("Subject", List.of(new Address(null, "user@example.com")), null, null,
                 Instant.parse("2026-10-26T00:00:00Z"), "<copy>", null, null, null);
@@ -70,7 +73,7 @@ class SearchToolsTest {
                                 new mail.mcp.model.MailChunk(null, 1, null, "Needle")));
             }
             other.put(new MessageMeta(keys.get(2), "f3", "INBOX", "remote", 0, null, Instant.now(), MessageState.CONVERTED, null),
-                    message, mail.mcp.convert.MarkdownChunker.split(null, "Needle"));
+                    message, mail.mcp.convert.MarkdownChunker.split(null, "Needle", CHUNK_SIZE));
             writer.commit();
             other.commit();
             var first = search.search("local", "Needle", "body", null, 0, 1);
@@ -138,7 +141,7 @@ class SearchToolsTest {
         assertThat(hit.snippetAttachmentFile()).isEqualTo(file);
         assertThat(hit.snippetAttachmentName()).isEqualTo("report.pdf");
         var mail = new MailTools(registry, new SyncService(registry,
-                () -> { throw new AssertionError("no pandoc"); }, mapper), mapper);
+                () -> { throw new AssertionError("no pandoc"); }, mapper, TestSettings.disabled(), TestSettings.INDEXING), mapper);
         assertThat(hit.snippetChunk()).isOne();
         var attachment = mail.getAttachment("local", hit.key(), hit.snippetAttachmentFile(), hit.snippetChunk());
         assertThat(attachment.breadcrumb()).isEqualTo(hit.breadcrumb()).isEqualTo("Details");
@@ -162,7 +165,7 @@ class SearchToolsTest {
         store.writeMeta(meta);
         try (var index = MailIndex.openWriter(dir)) {
             index.put(meta, new MailMessage("Weekly report", List.of(new Address("Sender", "sender@example.com")),
-                    null, null, Instant.parse("2026-10-26T00:00:00Z"), null, null, null, List.of()), mail.mcp.convert.MarkdownChunker.split(null, "Body text"));
+                    null, null, Instant.parse("2026-10-26T00:00:00Z"), null, null, null, List.of()), mail.mcp.convert.MarkdownChunker.split(null, "Body text", CHUNK_SIZE));
             put(index, "f1");
             index.commit();
         }
@@ -183,7 +186,7 @@ class SearchToolsTest {
         index.put(meta, new MailMessage("Договор поставки", List.of(new Address("Sender", "sender@example.com")),
                 null, List.of(new Address("Copy", "copy@example.org")), Instant.parse("2026-10-26T00:00:00Z"),
                 null, null, null, List.of(new AttachmentInfo("1__report.txt", "Report_2026.txt", "text/plain", 1, null, false, null, null))),
-                mail.mcp.convert.MarkdownChunker.split(null, "Согласуем договоры. Reporting results."));
+                mail.mcp.convert.MarkdownChunker.split(null, "Согласуем договоры. Reporting results.", CHUNK_SIZE));
         return key;
     }
 
@@ -300,7 +303,7 @@ class SearchToolsTest {
             var message = new MailMessage("Flags", null, null, null, Instant.parse("2026-10-25T12:00:00Z"),
                     null, null, null, null);
             try (var writer = MailIndex.openWriter(dir)) {
-                writer.put(meta, message, mail.mcp.convert.MarkdownChunker.split(null, "Needle"));
+                writer.put(meta, message, mail.mcp.convert.MarkdownChunker.split(null, "Needle", CHUNK_SIZE));
                 writer.commit();
                 for (var result : List.of(tools.search("local", "Needle", "body", null, null, null),
                         tools.search("local", null, null, null, null, null, "2026-10-25", "2026-10-26"))) {
@@ -364,7 +367,7 @@ class SearchToolsTest {
         var localRegistry = new ConnectionRegistry(List.of(definition), d -> {
             throw new AssertionError("no mail source for local reads");
         });
-        return new SearchTools(localRegistry, mapper, embeddings);
+        return new SearchTools(localRegistry, mapper, new SecretRedactor(false), embeddings, TestSettings.DEFAULTS.search());
     }
 
     @Test void pagesFixedVectorCandidates() throws Exception {
@@ -404,7 +407,7 @@ class SearchToolsTest {
         var manyStore = new MessageStore(manyDir, mapper);
         var manyBackend = fixedQueryBackend(4, new float[] {1, 0, 0, 0});
         var manyEmbeddings = new EmbeddingService(manyDir.resolve("model-data"), TestEmbeddings.MODEL_ID, "cpu",
-                new mail.mcp.embedding.ModelFiles(), (d, spec, device, nativeCache) -> manyBackend);
+                TestSettings.modelFiles(), (d, spec, device, nativeCache) -> manyBackend);
         TestEmbeddings.install(manyDir.resolve("model-data"));
         try (var index = MailIndex.openWriter(manyDir, false, "test-v1")) {
             for (int i = 0; i < 102; i++) {
@@ -476,7 +479,7 @@ class SearchToolsTest {
         assertThat(hit.snippetAttachmentName()).isEqualTo("report.txt");
         assertThat(hit.breadcrumb()).isEqualTo("Appendix");
         var mail = new MailTools(registry, new SyncService(registry,
-                () -> { throw new AssertionError("no pandoc"); }, mapper), mapper);
+                () -> { throw new AssertionError("no pandoc"); }, mapper, TestSettings.disabled(), TestSettings.INDEXING), mapper);
         var opening = mail.getAttachment("local", key, hit.snippetAttachmentFile(), hit.snippetChunk());
         assertThat(opening.text()).isEqualTo("Winning semantic passage with tail");
         assertThat(opening.breadcrumb()).isEqualTo("Appendix");
@@ -504,7 +507,7 @@ class SearchToolsTest {
 
         // Vectors disabled: default lexical, explicit hybrid rejected.
         SearchTools lexicalTools;
-        try (var disabled = EmbeddingService.disabled()) {
+        try (var disabled = TestSettings.disabled()) {
             lexicalTools = toolsAt(dir, disabled);
             assertThat(lexicalTools.search("local", "needle", null, null, null, null).mode()).isEqualTo("lexical");
             assertThatThrownBy(() -> lexicalTools.search("local", "needle", null, null, null, null, null, null, null, "hybrid"))
@@ -567,7 +570,7 @@ class SearchToolsTest {
                             MessageState.CONVERTED, null);
                     index.put(meta, new MailMessage("Subject " + i, List.of(new Address(null, "user@example.com")),
                                     null, null, Instant.parse("2026-10-26T00:00:00Z"), "<f-" + i + ">", null, null, null),
-                            mail.mcp.convert.MarkdownChunker.split(null, "needle body " + i));
+                            mail.mcp.convert.MarkdownChunker.split(null, "needle body " + i, CHUNK_SIZE));
                 }
                 index.commit();
             }

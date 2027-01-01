@@ -7,6 +7,7 @@ import mail.mcp.embedding.EmbeddingService;
 import mail.mcp.embedding.ModelUnavailableException;
 import mail.mcp.index.IndexLockedException;
 import mail.mcp.index.MailIndex;
+import mail.mcp.model.IndexingOptions;
 import mail.mcp.store.MessageStore;
 import mail.mcp.sync.MessageProcessor;
 import mail.mcp.sync.SyncRunner;
@@ -20,7 +21,8 @@ import java.util.function.Supplier;
 
 /** User-run offline index rebuild; never constructs a mailbox connection. */
 public record MailReindexCommand(ObjectFactory<ConnectionRegistry> registry, ObjectMapper mapper,
-                                 Supplier<Pandoc> pandocLocator, EmbeddingService embeddings) implements CliCommand {
+                                 Supplier<Pandoc> pandocLocator, EmbeddingService embeddings,
+                                 IndexingOptions options) implements CliCommand {
     public static final String MODE = "mail-reindex";
 
     @Override public int run(String[] args, PrintStream out) {
@@ -37,15 +39,15 @@ public record MailReindexCommand(ObjectFactory<ConnectionRegistry> registry, Obj
             final Pandoc pandoc;
             try { pandoc = pandocLocator.get(); }
             catch (PandocException e) {
-                out.println("RESULT: FAILED (pandoc not found; install pandoc and put it on PATH)");
+                out.println("RESULT: FAILED (" + Pandoc.NOT_FOUND + ")");
                 return 2;
             }
             if (embeddings.enabled()) { embeddings.prepareIndexing(); }
             String version = embeddings.enabled() ? embeddings.vectorVersion() : null;
-            try (var index = MailIndex.openWriter(selected.connectionDir(), true, version)) {
+            try (var index = MailIndex.openWriter(selected.connectionDir(), true, version, options.maxChars())) {
                 var store = new MessageStore(selected.connectionDir(), mapper);
                 var stats = SyncRunner.restore(store, index,
-                        new MessageProcessor(store, pandoc, out::println), embeddings, indexed -> {
+                        new MessageProcessor(store, pandoc, options, out::println), embeddings, indexed -> {
                             count[0] = indexed;
                             if (indexed % 1_000 == 0) { out.println("  " + indexed + " messages indexed"); }
                         });

@@ -1,5 +1,7 @@
 package mail.mcp.source.ews;
 
+import mail.mcp.source.RemoteMessageInfo;
+
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
@@ -12,7 +14,6 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import mail.mcp.source.RemoteMessageInfo;
 
 /**
  * Thin read-only EWS client of one mailbox (decision P1). It builds SOAP requests for allow-listed
@@ -25,15 +26,8 @@ import mail.mcp.source.RemoteMessageInfo;
  */
 public final class EwsClient implements AutoCloseable {
 
-    /** Largest decoded MIME accepted from {@code GetItem}: the EWS request limit of Exchange 2013. */
-    public static final long DEFAULT_MAX_MIME_BYTES = 64L * 1024 * 1024;
-
     private final EwsTransport transport;
     private final long maxMimeBytes;
-
-    public EwsClient(EwsTransport transport) {
-        this(transport, DEFAULT_MAX_MIME_BYTES);
-    }
 
     public EwsClient(EwsTransport transport, long maxMimeBytes) {
         this.transport = transport;

@@ -1,5 +1,6 @@
 package mail.mcp.source.ews;
 
+import mail.mcp.TestSettings;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -8,6 +9,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 
+import static mail.mcp.TestSettings.MAX_MIME;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -42,7 +44,7 @@ class EwsRequestTest {
     void envelopeCarriesTheExchange2013ServerVersion() {
         RecordingTransport transport = new RecordingTransport();
 
-        try (EwsClient client = new EwsClient(transport)) {
+        try (EwsClient client = new EwsClient(transport, MAX_MIME)) {
             client.getFolder(DistinguishedFolder.INBOX);
         } catch (UnsupportedOperationException expected) {
             // the recording transport does not answer
@@ -60,7 +62,7 @@ class EwsRequestTest {
     void getItemRequestsMimeAndEscapesTheItemId(@TempDir Path dir) {
         RecordingTransport transport = new RecordingTransport();
 
-        try (EwsClient client = new EwsClient(transport)) {
+        try (EwsClient client = new EwsClient(transport, MAX_MIME)) {
             client.getItemMime("id\"with<markup>&", dir.resolve("unused.eml"));
         } catch (UnsupportedOperationException expected) {
             // the recording transport does not answer
@@ -75,7 +77,7 @@ class EwsRequestTest {
     @Test
     void findFolderAsksForADeepPagedListingOfTheMessageRoot() {
         var transport = new ScriptedEwsTransport().answer(EwsOperation.FIND_FOLDER, "findfolder-empty.xml");
-        try (var client = new EwsClient(transport)) {
+        try (var client = new EwsClient(transport, MAX_MIME)) {
             client.findFolders(DistinguishedFolder.MSG_FOLDER_ROOT, 7);
         }
         String xml = transport.requests.getFirst();
@@ -91,7 +93,7 @@ class EwsRequestTest {
     @Test
     void syncFolderItemsOmitsTheSyncStateOnTheFirstCall() {
         var transport = new ScriptedEwsTransport().answer(EwsOperation.SYNC_FOLDER_ITEMS, "sync-empty.xml");
-        try (var client = new EwsClient(transport)) {
+        try (var client = new EwsClient(transport, MAX_MIME)) {
             client.syncFolderItems("AAMkSYNTH-inbox", null);
         }
         String xml = transport.requests.getFirst();
@@ -106,7 +108,7 @@ class EwsRequestTest {
     @Test
     void syncFolderItemsSendsTheSyncStateAndFolderIdEscaped() {
         var transport = new ScriptedEwsTransport().answer(EwsOperation.SYNC_FOLDER_ITEMS, "sync-empty.xml");
-        try (var client = new EwsClient(transport)) {
+        try (var client = new EwsClient(transport, MAX_MIME)) {
             client.syncFolderItems("id\"<>&", " state<>& ");
         }
         String xml = transport.requests.getFirst();
@@ -119,7 +121,7 @@ class EwsRequestTest {
     void folderIdsUsesOneIdOnlyRequestAndRejectsADifferentCount() {
         var transport = new ScriptedEwsTransport().answer(EwsOperation.GET_FOLDER, "getfolder-excluded.xml")
                 .answer(EwsOperation.GET_FOLDER, "getfolder-excluded.xml");
-        try (var client = new EwsClient(transport)) {
+        try (var client = new EwsClient(transport, MAX_MIME)) {
             assertThat(client.folderIds(List.of(DistinguishedFolder.DELETED_ITEMS, DistinguishedFolder.JUNK_EMAIL,
                     DistinguishedFolder.DRAFTS, DistinguishedFolder.OUTBOX))).containsExactly(
                     "AAMkSYNTH-deleted", "AAMkSYNTH-junk", "AAMkSYNTH-drafts", "AAMkSYNTH-outbox");
@@ -135,7 +137,7 @@ class EwsRequestTest {
 
     @Test void metadataRequestOmitsMimeAndBody() {
         var transport = new RecordingTransport();
-        try (var client = new EwsClient(transport)) {
+        try (var client = new EwsClient(transport, MAX_MIME)) {
             assertThatThrownBy(() -> client.metadata(List.of("id\"<>&", "second")))
                     .isInstanceOf(UnsupportedOperationException.class);
         }
@@ -175,7 +177,7 @@ class EwsRequestTest {
 
     @Test void metadataRequestsReadAndFlagWithoutMime() {
         var transport = new RecordingTransport();
-        try (var client = new EwsClient(transport)) {
+        try (var client = new EwsClient(transport, MAX_MIME)) {
             assertThatThrownBy(() -> client.metadata(List.of("item"))).isInstanceOf(UnsupportedOperationException.class);
         }
         assertThat(transport.lastRequest()).contains("FieldURI=\"message:IsRead\"", "FieldURI=\"item:Flag\"",

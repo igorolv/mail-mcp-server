@@ -11,6 +11,7 @@ The [README Quickstart](../README.md#quickstart) has the short version.
 - [VS Code with GitHub Copilot](#vs-code-with-github-copilot)
 - [Other clients](#other-clients)
 - [Environment variables](#environment-variables)
+- [Processing settings](#processing-settings)
 - [Tips for every client](#tips-for-every-client)
 - [JBang](#jbang)
 - [Docker](#docker)
@@ -247,6 +248,53 @@ In Codex, add `env = { MAIL_MCP_REDACT_SECRETS = "true" }` to the server's table
 [commands](commands.md) you run in a terminal read the same variables from your shell, so set
 them there too if you change the data directory or the connections file.
 
+## Processing settings
+
+The server and all commands load [the packaged defaults](../src/main/resources/application.yml).
+To override individual values, put an `application.yml` in the working directory. If your MCP
+client and terminal start in different directories, set `SPRING_CONFIG_ADDITIONAL_LOCATION`
+to the same absolute file URI in both environments, for example `file:///C:/mail/application.yml`.
+Restart the server after editing the file. A partial override can be as small as this:
+
+```yaml
+mail-mcp:
+  search:
+    vector-candidates: 800
+    semantic-snippet-chars: 450
+  conversion:
+    pandoc-executable: 'C:/Program Files/Pandoc/pandoc.exe'
+```
+
+All keys below are relative to `mail-mcp`. Sizes use binary units (`1MB` = 1,048,576 bytes).
+Use positive limits and durations. Search settings affect hybrid search without rebuilding the index.
+
+| Key | Default | Effect |
+|---|---:|---|
+| `search.vector-candidates` | 500 | Nearest chunks requested before grouping |
+| `search.branch-groups` | 100 | Groups retained separately for lexical and vector ranking |
+| `search.fused-groups` | 100 | Groups retained after fusion, before paging |
+| `search.rrf-k` | 20 | Constant added to each one-based rank. Zero is also valid |
+| `search.semantic-snippet-chars` | 300 | Maximum semantic context before the ellipsis |
+| `chunking.max-chars` | 16000 | Maximum UTF-16 code units per chunk, minimum 2 |
+| `indexing.commit-interval` | 100 | Messages between intermediate index commits |
+| `sync.max-message-size` | 64MB | Maximum MIME download per EWS or IMAP message |
+| `sync.imap-fetch-size` | 256KB | IMAP partial fetch block, at most 2,147,483,647 bytes |
+| `conversion.pandoc-executable` | pandoc | Executable name on PATH or a path without arguments |
+| `conversion.max-attachment-size` | 20MB | Maximum file size for text extraction |
+| `conversion.max-xlsx-size` | 5MB | Additional limit for XLSX, which must satisfy both limits |
+| `model-download.connect-timeout` | 30s | HTTP connection timeout for built-in models |
+| `model-download.request-timeout` | 30m | HTTP request timeout for each built-in model file |
+
+Changing `chunking.max-chars` requires `mail-reindex <connection>` for each existing index.
+Until then you can still read it. To apply new conversion limits to already indexed attachments,
+run `mail-reindex <connection>` as well. Raising the download limit does not retry messages
+previously marked as too large. Reindexing only uses originals already on disk.
+
+The [built-in model descriptor](../src/main/resources/models/user2-small/model.json) uses the
+same inference fields as a manual `model.json`. For a manual model, set a unique `vectorVersion`
+and a positive integer `maxTokens`. Only the packaged descriptor supplies trusted download
+metadata. A manual descriptor cannot enable downloads.
+
 ## Tips for every client
 
 - **Use absolute paths.** The client picks the working directory, so a relative jar path breaks.
@@ -254,7 +302,7 @@ them there too if you change the data directory or the connections file.
   backslashes.
 - **Java 25.** If `java` on the `PATH` is older, put the full path of a JDK 25 `java` binary in
   `command`.
-- **Pandoc** must be on the `PATH` the client passes to the server, or `sync` refuses to start.
+- **Pandoc** must be on the client's `PATH` or set via `conversion.pandoc-executable`.
   After installing pandoc, restart the client so that it sees the new `PATH`.
 - **Restart after editing `connections.json`**: the server reads it once at startup.
 - **Windows Credential Manager:** add the generic credentials under the same Windows user that
@@ -297,7 +345,7 @@ Either command is what an MCP client should launch: the command is `jbang` and t
 
 - **Same data and passwords as the jar.** The server reads the same `connections.json` and data
   directory, and every password source works, including Windows Credential Manager.
-- **Pandoc is still required** on the `PATH`; JBang does not install it.
+- **Pandoc is still required**. JBang does not install it.
 - **Keep `--quiet`:** it stops JBang from printing its own messages while the client talks to the
   server over stdin/stdout.
 - **Commands** take the same arguments after the alias, for example

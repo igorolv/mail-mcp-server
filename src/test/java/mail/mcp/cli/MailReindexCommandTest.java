@@ -1,5 +1,6 @@
 package mail.mcp.cli;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.config.MailMcpProperties;
 import mail.mcp.convert.Pandoc;
@@ -26,6 +27,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
+import static mail.mcp.TestSettings.INDEXING;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -39,7 +41,7 @@ class MailReindexCommandTest {
         save("Subject: Forms\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nНесколько писем");
         assertThat(run()).isZero();
         assertThat(new MailReprocessCommand(CliFixtures.registry(properties()), CliFixtures.MAPPER,
-                () -> new Pandoc("unused"), EmbeddingService.disabled()).run(new String[] {"test"},
+                () -> new Pandoc("unused"), TestSettings.disabled(), INDEXING).run(new String[] {"test"},
                 new PrintStream(output, true, StandardCharsets.UTF_8))).isZero();
         try (var reader = MailIndexReader.open(temp.resolve("test")).orElseThrow()) {
             assertThat(reader.count("f1")).isEqualTo(2);
@@ -57,12 +59,12 @@ class MailReindexCommandTest {
     }
 
     private MailMcpProperties properties() {
-        return new MailMcpProperties(temp.toString(), null, false, "none", "cpu");
+        return TestSettings.properties(temp.toString(), "none", "cpu");
     }
 
     private int run(Supplier<Pandoc> locator, String... args) {
         return new MailReindexCommand(CliFixtures.registry(properties()), CliFixtures.MAPPER,
-                locator, EmbeddingService.disabled()).run(args,
+                locator, TestSettings.disabled(), INDEXING).run(args,
                 new PrintStream(output, true, StandardCharsets.UTF_8));
     }
 
@@ -91,7 +93,7 @@ class MailReindexCommandTest {
                 + "--parts\r\nContent-Type: text/plain\r\n\r\nOriginal body\r\n"
                 + "--parts\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=notes.txt\r\n\r\n"
                 + "Original attachment\r\n--parts--\r\n");
-        new MessageProcessor(store(), new Pandoc("unused")).process(converted);
+        new MessageProcessor(store(), new Pandoc("unused"), INDEXING).process(converted);
         var directoryPath = store().messageDir(converted.key());
         var metadata = directoryPath.resolve("meta.json");
         var original = directoryPath.resolve("attachments/1__notes.txt");
@@ -110,12 +112,12 @@ class MailReindexCommandTest {
         String incomplete = store().newKey();
         store().createMessageDir(incomplete);
         try (var index = MailIndex.openWriter(temp.resolve("test"))) {
-            index.put(converted, null, mail.mcp.convert.MarkdownChunker.split(null, "Stale data"));
+            index.put(converted, null, mail.mcp.convert.MarkdownChunker.split(null, "Stale data", TestSettings.CHUNK_SIZE));
             index.put(new MessageMeta(store().newKey(), "f1", "INBOX", "stale", 0, null, Instant.now(),
-                    MessageState.DOWNLOADED, null), null, mail.mcp.convert.MarkdownChunker.split(null, "Stale data"));
+                    MessageState.DOWNLOADED, null), null, mail.mcp.convert.MarkdownChunker.split(null, "Stale data", TestSettings.CHUNK_SIZE));
         }
         var missing = save("Subject: Missing\r\n\r\nUnavailable");
-        new MessageProcessor(store(), new Pandoc("unused")).process(missing);
+        new MessageProcessor(store(), new Pandoc("unused"), INDEXING).process(missing);
         Files.delete(store().messageDir(missing.key()).resolve(MessageStore.MESSAGE_FILE));
         try (var directory = org.apache.lucene.store.FSDirectory.open(temp.resolve("test/index"));
              var writer = new org.apache.lucene.index.IndexWriter(directory, new org.apache.lucene.index.IndexWriterConfig())) {
@@ -163,7 +165,7 @@ class MailReindexCommandTest {
     @Test void missingPandocStopsBeforeTheIndex() throws Exception {
         configuration();
         assertThat(run(() -> { throw new PandocException("pandoc not found on PATH"); }, "test")).isEqualTo(2);
-        assertThat(output()).contains("RESULT: FAILED (pandoc not found; install pandoc and put it on PATH)");
+        assertThat(output()).contains("RESULT: FAILED (pandoc not found; check PATH or mail-mcp.conversion.pandoc-executable)");
         assertThat(temp.resolve("test/index")).doesNotExist();
     }
 
@@ -192,12 +194,12 @@ class MailReindexCommandTest {
     }
 
     private MailMcpProperties modelProperties(String modelId, String device) {
-        return new MailMcpProperties(temp.toString(), null, false, modelId, device);
+        return TestSettings.properties(temp.toString(), modelId, device);
     }
 
     private int reindex(EmbeddingService embeddings, MailMcpProperties properties) {
         return new MailReindexCommand(CliFixtures.registry(properties), CliFixtures.MAPPER,
-                () -> new Pandoc("unused"), embeddings).run(new String[] {"test"},
+                () -> new Pandoc("unused"), embeddings, INDEXING).run(new String[] {"test"},
                 new PrintStream(output, true, StandardCharsets.UTF_8));
     }
 
@@ -248,14 +250,14 @@ class MailReindexCommandTest {
             try (var serviceB = propertiesB.embeddingService(
                     (dir, spec, device, nativeCache) -> backendB)) {
                 assertThatThrownBy(() -> MailIndex.openWriter(temp.resolve("test"), false, "model-b-v1"))
-                        .isInstanceOf(MailIndex.VectorVersionMismatchException.class)
+                        .isInstanceOf(MailIndex.SettingsMismatchException.class)
                         .hasMessageContaining("mail-reindex");
                 assertThat(commitData()).containsEntry("vectorVersion", "model-a-v1");
                 assertThat(documentCount()).isEqualTo(documents);
 
                 int beforeSync = output.size();
                 var sync = new MailSyncCommand(CliFixtures.registry(propertiesB), CliFixtures.MAPPER,
-                        () -> new Pandoc("unused"), serviceB);
+                        () -> new Pandoc("unused"), serviceB, INDEXING);
                 assertThat(sync.run(new String[] {"test"},
                         new PrintStream(output, true, StandardCharsets.UTF_8))).isNotZero();
                 assertThat(output.toString(StandardCharsets.UTF_8).substring(beforeSync))
@@ -265,7 +267,7 @@ class MailReindexCommandTest {
 
                 int beforeReprocess = output.size();
                 var reprocess = new MailReprocessCommand(CliFixtures.registry(propertiesB), CliFixtures.MAPPER,
-                        () -> new Pandoc("unused"), serviceB);
+                        () -> new Pandoc("unused"), serviceB, INDEXING);
                 assertThat(reprocess.run(new String[] {"test"},
                         new PrintStream(output, true, StandardCharsets.UTF_8))).isNotZero();
                 assertThat(output.toString(StandardCharsets.UTF_8).substring(beforeReprocess))
@@ -292,7 +294,7 @@ class MailReindexCommandTest {
 
             // Disabling vectors requires an explicit rebuild and omits vectorVersion.
             var disabledProps = modelProperties("none", "cpu");
-            try (var disabled = EmbeddingService.disabled()) {
+            try (var disabled = TestSettings.disabled()) {
                 output.reset();
                 assertThat(reindex(disabled, disabledProps)).isZero();
                 assertThat(commitData()).doesNotContainKey("vectorVersion");

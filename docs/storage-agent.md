@@ -40,8 +40,12 @@ chosen by the model's CPU/CUDA batch size for the session's actual device; vecto
 same CHUNK documents before atomic publication and publication order is unchanged. A direct folder
 move or metadata update preserves existing vectors; deleting a message removes all its chunks and
 vectors. Full `mail-reindex` rebuilds vectors from saved originals through the same per-message
-indexing code and `SyncRunner.restore`, committing every 100 messages and at the end. There is no
+indexing code and `SyncRunner.restore`, committing at the configured interval and at the end. There is no
 vector cache, reuse between messages, lookup by text hash or second index.
+
+The `chunkMaxChars` commit key stores a non-default splitting limit. Its absence means the original
+16,000 UTF-16 code units. A different size requires explicit reindexing even for lexical indexes.
+Commit frequency and file size thresholds do not affect index compatibility.
 
 The selected model's `vectorVersion` is stored as the `vectorVersion` commit key alongside
 `schema=6`; lexical indexes omit the key. Opening a writer compares the stored version with the
@@ -108,7 +112,7 @@ old `meta.json` files; when a provider does not supply a field it reads as null,
 An empty label list means the message has no labels. Processing, failures, offline reprocessing, reindexing and
 flag updates preserve them; a sync observation replaces either one only when the source returned it.
 The XLSX exception uses the resolved format and actual file size, including inside containers;
-binary XLS retains 20 MiB. Conversion is best effort: compressed XLSX size does not bound
+binary XLS uses the general file size limit. Conversion is best effort: compressed XLSX size does not bound
 eager POI memory usage, and smaller spreadsheets can still be expensive. The threshold reduces
 risk without guaranteeing prevention of out-of-memory failures.
 
@@ -224,8 +228,8 @@ directory if needed. Constructors perform no I/O.
 
 The runner applies matches and commits before unmatched removals, including vanished-folder
 removals. It deletes an old key only while metadata still identifies the old folder/ref, so a
-reassigned key survives removal of its original folder. Downloads commit in batches of 100
-messages (including failed ones), and at folder end. Only after all planned changes commit does
+reassigned key survives removal of its original folder. Downloads commit at the configured interval
+(including failed messages) and at folder end. Only after all planned changes commit does
 one `folders.json` replacement save all new cursors and drop vanished folders. No cursor advances
 on partial completion. With old cursors, current local refs skip already stored additions on
 rerun. A `MessageUnavailableException` writes `state=failed`, size 0, null SHA-256 and the
@@ -315,7 +319,7 @@ version. No second generation is kept.
 The next `SyncRunner.restore` reconciles every missing entry from disk before network access:
 converted entries repeat local conversion without rewriting originals or metadata,
 downloaded entries are processed,
-and failed entries get metadata only. It commits every 100 restored entries and at the end.
+and failed entries get metadata only. It commits at the configured interval and at the end.
 `mail-reindex <connection>` runs this restoration offline with recreation forced; it checks
 pandoc before taking the writer lock.
 

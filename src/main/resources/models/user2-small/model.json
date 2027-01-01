@@ -1,0 +1,25 @@
+{
+  "vectorVersion": "user2-small-v1",
+  "maxTokens": 4096,
+  "queryPrefix": "search_query: ",
+  "passagePrefix": "search_document: ",
+  "pooling": "mean",
+  "cpuBatchSize": 1,
+  "cudaBatchSize": 4,
+  "repository": "Pood666/USER2-small",
+  "revision": "d89a03d851150c462f6db888b81d3b8d9aa0e7f3",
+  "files": [
+    {
+      "remotePath": "onnx/model.onnx",
+      "localName": "model.onnx",
+      "size": 137879514,
+      "sha256": "274d7e4476fd8a99acf208315eae78e2b3b4524264efb40d14beb3618daaa29a"
+    },
+    {
+      "remotePath": "onnx/tokenizer.json",
+      "localName": "tokenizer.json",
+      "size": 4753524,
+      "sha256": "8bdc337bdee65a5fdb697df1ac7453b2ae5c34c105125eac5f68c87827395c4e"
+    }
+  ]
+}

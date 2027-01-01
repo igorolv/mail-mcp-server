@@ -78,7 +78,7 @@ pandoc or network access. Indexing, search and highlighting use the same per-fie
 - StAX from the JDK for SOAP; no generated EWS classes, no `ews-java-api`.
 - **Gradle 9.8.2** wrapper with the version catalog `gradle/libs.versions.toml`.
 
-Pandoc is required on `PATH` for sync/reprocessing/reindexing; `Pandoc` runs one sandboxed process per
+Pandoc is required for sync/reprocessing/reindexing (see [settings](clients.md#processing-settings)); `Pandoc` runs one sandboxed process per
 body or supported attachment conversion. PDFBox and POI run in-process, without the sibling
 parser framework. Do not add Mime4j, jsoup, SQLite or any other library the plan
 does not name (`docs/decisions.md` section 1).
@@ -116,7 +116,7 @@ is used by `SearchTools`, `SyncService` and the CLI commands; `embedding/` does 
 | Package | Responsibility | What goes here |
 |---|---|---|
 | `MailMcpServerApplication` | Entry point. Empty apart from command dispatch. | Nothing else. |
-| `config/` | Spring wiring. | `MailMcpProperties` (`mail-mcp.*` including embedding model/device), `ConnectionsConfig` (loader + registry beans), `JsonConfig`, `SyncConfig` (`EmbeddingService` and `SyncService` with `Pandoc::locate`), `TransportSettings`, `HttpTransportConfig`, `HttpRequestGuard`. |
+| `config/` | Spring wiring. | `MailMcpProperties` (`mail-mcp.*` including embedding model/device), `ConnectionsConfig` (loader + registry beans and download limits), `JsonConfig`, `SyncConfig` (hybrid search options, indexing options, Pandoc locator, embeddings and background sync), `TransportSettings`, `HttpTransportConfig`, `HttpRequestGuard`. |
 | `connections/` | The connections file and the registry. | `ConnectionsFile` (JSON shape), `ConnectionsLoader`, `ConnectionDefinition`, `EnvironmentPlaceholders`, `Secret` (literal, `WindowsCredential` or `PasswordCommand`, asked for only at sign-in), `SecretUnavailableException`, `ConnectionType`, `AuthKind`, `ConnectionRegistry`, `MailConnection`, `MailConnectionFactory`. `MailConnection.openSource()` supplies a fresh lazy IMAP or EWS session, owned by its caller. |
 | `source/` (root) | Common mailbox session contract. | `MailSource`, `RemoteFolder`, `FolderChanges`, `RemoteMessageInfo`, `Downloaded`, `MessageUnavailableException` (GONE/TOO_LARGE leaves the session usable). |
 | `source/ews/` | Read-only EWS source and thin client. | `EwsMailSource`, `EwsClient`, `EwsOperation` (allow-list), `EwsXml` (envelope, parser settings), `EwsResponseReader` (StAX), `EwsTransport` + `HttpClient5EwsTransport`, result records (`EwsFolderNode`, `EwsFolderPage`, `EwsSyncPage`), `Ews*Exception`. See `docs/ews-source-agent.md`. |
@@ -129,7 +129,7 @@ is used by `SearchTools`, `SyncService` and the CLI commands; `embedding/` does 
 | `embedding/` | Optional local ONNX models and vectors. | `ModelCatalog` (built-in `user2-small` entry and manual `model.json` parsing/validation), `ModelSpec`, `ModelFiles` (pinned downloads, locks, verification and atomic replacement), `OnnxDevice`, `EmbeddingBackend`, `OnnxEmbeddingModel` (CPU/CUDA session, tokenizer limits, pooling/normalization), `EmbeddingService` (shared lazy process session, indexing runs, formatting, inference lock, per-message failure), exceptions and `EmbeddingStats`. See `docs/search.md#search-modes` and `docs/clients.md#environment-variables`. |
 | `tools/` | Thin `@McpTool` adapters, Spring `@Service` beans. | `ConnectionTools` (`listConnections`), `SyncTools` (`sync`, `syncStatus`), `MailTools` (`listFolders`, `listMessages`, `getMessage`, `getAttachment`), `SearchTools` (`search`, `summarizeSenders`), `ThreadTools` (`getThread`), `ToolLogger`. |
 | `api/` | Stable MCP response records with `@Schema`. | Discovery, sync start/status, folder/message pages, body chunks, attachment references, `SearchResult`, `SearchHitInfo`, `GetThreadResult`, `ThreadMessageInfo` and `MessageCopyInfo`. Never expose `source/` or `model/` records or settings here. |
-| `sync/` | One synchronization run and local conversion. | `SyncRunner`, `SyncListener`, `SyncPhase`, `MessageProcessor`, `Processed`: report stages to the status file and a listener; reconcile by state/identity, discover all folders and metadata, reuse unique apparent moves before unmatched removals, download/convert in batches of 100, save all cursors after all changes commit. Caller owns the source and writer. `SyncService` owns background runs, `SyncStart` their immediate result; `SyncErrors` shares fixed CLI/status failure messages. |
+| `sync/` | One synchronization run and local conversion. | `SyncRunner`, `SyncListener`, `SyncPhase`, `MessageProcessor`, `Processed`: report stages to the status file and a listener; reconcile by state/identity, discover all folders and metadata, reuse unique apparent moves before unmatched removals, download/convert with periodic commits, save all cursors after all changes commit. Caller owns the source and writer. `SyncService` owns background runs, `SyncStart` their immediate result; `SyncErrors` shares fixed CLI/status failure messages. |
 | `cli/` | User-run commands implementing `CliCommand`. | `GmailOAuthCommand`, `MailSyncCommand`, `MailReprocessCommand`, `MailReindexCommand`, `MailAnalyzeCommand`. The three writer commands check pandoc before the index or sign-in; analysis runs independently; source closes before the index. Reprocessing and reindexing use local mail only. |
 | `mime/` | Local MIME and container reading. | `MimeReader`, `ParsedMessage`: decoded headers, selected body and MIME attachment files. `Containers` coordinates breadth-first EML/ZIP/MSG/TNEF expansion; package-private `MsgReader`/`TnefReader` enumerate immediate children using POI. See `docs/mime-agent.md`. |
 | `convert/` | Body and attachment text. | `Pandoc`, `PandocException`: sandboxed process per conversion; `AttachmentText` dispatches formats. `MarkdownChunker` splits each converted source in memory. `PdfText`, `XlsxText`/`XlsText`, `PptxText`/`PptText` adapt sibling extraction methods; `DocText` uses HWPF `WordExtractor`. |
@@ -167,6 +167,7 @@ needs them and register them above. Attachment converters live in `convert/`.
   components must not import provider packages or mention a provider in their messages. Add a
   new provider package when it is implemented; do not introduce an unused provider framework.
 
-Resources: `application.yml` (defaults and env overrides), `logback-spring.xml`,
+Resources: `application.yml` (defaults and env overrides), `models/user2-small/model.json` (bundled descriptor),
+`logback-spring.xml`,
 `logback-cli.xml`. Tests mirror the main packages; synthetic EWS responses live in
 `src/test/resources/ews/`, mail fixtures in `testdata/`.

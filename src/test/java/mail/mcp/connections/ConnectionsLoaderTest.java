@@ -3,6 +3,7 @@ package mail.mcp.connections;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.config.MailMcpProperties;
 import org.junit.jupiter.api.AfterEach;
@@ -48,7 +49,7 @@ class ConnectionsLoaderTest {
     }
 
     private MailMcpProperties server() {
-        return new MailMcpProperties(dataDir.toString(), null);
+        return TestSettings.properties(dataDir.toString(), null);
     }
 
     private List<ConnectionDefinition> load(String json) throws IOException {
@@ -110,6 +111,9 @@ class ConnectionsLoaderTest {
         assertThat(gmail.usable()).isTrue();
         assertThat(gmail.imap().host()).isEqualTo("imap.gmail.com");
         assertThat(gmail.imap().port()).isEqualTo(993);
+        assertThat(gmail.imap().connectTimeout()).hasSeconds(15);
+        assertThat(gmail.imap().readTimeout()).hasSeconds(120);
+        assertThat(gmail.imap().writeTimeout()).hasSeconds(15);
         assertThat(gmail.imap().password().value()).isEqualTo("gmail-secret");
         assertThat(gmail.sourceImplemented()).isTrue();
     }
@@ -145,7 +149,7 @@ class ConnectionsLoaderTest {
         Files.writeString(elsewhere, "{\"connections\": {\"a\": {\"type\": \"imap\"}}}");
 
         List<ConnectionDefinition> loaded = ConnectionsLoader.load(
-                new MailMcpProperties(dataDir.toString(), elsewhere.toString()), MAPPER, ENV);
+                TestSettings.properties(dataDir.toString(), elsewhere.toString()), MAPPER, ENV);
 
         assertThat(loaded).extracting(ConnectionDefinition::name).containsExactly("a");
     }
@@ -371,5 +375,18 @@ class ConnectionsLoaderTest {
         assertThat(warnings()).noneSatisfy(w -> assertThat(w).containsAnyOf("work-secret", "gmail-secret"));
         assertThat(logs.list.stream().map(ILoggingEvent::getFormattedMessage))
                 .anySatisfy(info -> assertThat(info).contains("Configured connections: work -> ews/ntlm webmail.example.com"));
+    }
+
+    @Test void imapTimeoutsArePerConnectionAndFitAngusMilliseconds() throws IOException {
+        var entry = """
+                {"type":"imap","host":"mail.example.com","username":"user","passwordCommand":["unused"],
+                 "connectTimeoutSeconds":7,"readTimeoutSeconds":11,"writeTimeoutSeconds":%d}
+                """;
+        var imap = loadOne(entry.formatted(9)).imap();
+        assertThat(imap.connectTimeout()).hasSeconds(7);
+        assertThat(imap.readTimeout()).hasSeconds(11);
+        assertThat(imap.writeTimeout()).hasSeconds(9);
+        assertThat(loadOne(entry.formatted(0)).configError()).contains("timeouts");
+        assertThat(loadOne(entry.formatted(2_147_484)).configError()).contains("timeouts");
     }
 }

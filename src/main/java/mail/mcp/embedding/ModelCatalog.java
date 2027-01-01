@@ -22,22 +22,24 @@ public final class ModelCatalog {
     public static final String TOKENIZER_FILE = "tokenizer.json";
     public static final String CONFIG_FILE = "model.json";
 
-    public static final List<ModelSpec> BUILT_IN = List.of(new ModelSpec(
-            "user2-small", "user2-small-v1", 4096, "search_query: ", "search_document: ", "mean", 1, 4, true,
-            "Pood666/USER2-small", "d89a03d851150c462f6db888b81d3b8d9aa0e7f3",
-            List.of(new ModelSpec.PinnedFile("onnx/model.onnx", "model.onnx", 137_879_514L,
-                            "274d7e4476fd8a99acf208315eae78e2b3b4524264efb40d14beb3618daaa29a"),
-                    new ModelSpec.PinnedFile("onnx/tokenizer.json", "tokenizer.json", 4_753_524L,
-                            "8bdc337bdee65a5fdb697df1ac7453b2ae5c34c105125eac5f68c87827395c4e"))));
-
     private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final ModelSpec DEFAULT = loadBuiltIn(DEFAULT_MODEL);
+
+    private static ModelSpec loadBuiltIn(String id) {
+        try (var input = ModelCatalog.class.getResourceAsStream("/models/" + id + "/" + CONFIG_FILE)) {
+            if (input == null) { throw new IllegalStateException("Missing built-in model descriptor: " + id); }
+            return parse(JSON.readTree(input), id, true);
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot read built-in model descriptor: " + id, e);
+        }
+    }
 
     private ModelCatalog() { }
 
-    public static ModelSpec defaultSpec() { return BUILT_IN.getFirst(); }
+    public static ModelSpec defaultSpec() { return DEFAULT; }
 
     public static Optional<ModelSpec> findBuiltIn(String id) {
-        return BUILT_IN.stream().filter(spec -> spec.id().equals(id)).findFirst();
+        return DEFAULT_MODEL.equals(id) ? Optional.of(DEFAULT) : Optional.empty();
     }
 
     /**
@@ -80,61 +82,46 @@ public final class ModelCatalog {
             throw new ModelUnavailableException("Manual embedding model '" + id + "': cannot read "
                     + CONFIG_FILE + ": " + e.getMessage(), e);
         }
-        if (root == null || !root.isObject()) {
-            throw new ModelUnavailableException("Manual embedding model '" + id + "': " + CONFIG_FILE
-                    + " must be a JSON object");
-        }
         try {
-            String version = requiredText(root, "vectorVersion");
-            int maxTokens = item(root, "maxTokens", true).asInt();
-            if (maxTokens < 1) { throw new IllegalArgumentException("maxTokens must be a positive integer"); }
-            String queryPrefix = optionalText(root, "queryPrefix", "");
-            String passagePrefix = optionalText(root, "passagePrefix", "");
-            String pooling = optionalText(root, "pooling", "mean");
-            if (!pooling.equals("mean") && !pooling.equals("cls")) {
-                throw new IllegalArgumentException("pooling must be \"mean\" or \"cls\"");
-            }
-            int cpuBatch = optionalPositiveInt(root, "cpuBatchSize", 1);
-            int cudaBatch = optionalPositiveInt(root, "cudaBatchSize", 4);
-            return new ModelSpec(id, version, maxTokens, queryPrefix, passagePrefix, pooling,
-                    cpuBatch, cudaBatch, false, null, null, List.of());
+            return parse(root, id, false);
         } catch (IllegalArgumentException e) {
             throw new ModelUnavailableException("Manual embedding model '" + id + "': invalid " + CONFIG_FILE
                     + ": " + e.getMessage(), e);
         }
     }
 
-    private static String requiredText(JsonNode root, String name) {
-        JsonNode node = item(root, name, true);
-        if (!node.isString() || node.asString().isBlank()) {
-            throw new IllegalArgumentException(name + " must be a nonblank string");
-        }
-        return node.asString();
+    // Only the packaged descriptor can supply the download location and file pins.
+    private static ModelSpec parse(JsonNode root, String id, boolean builtIn) {
+        if (root == null || !root.isObject()) { throw new IllegalArgumentException("Expected a JSON object"); }
+        return new ModelSpec(id, requiredText(root, "vectorVersion"), positiveInt(root, "maxTokens", null),
+                text(root, "queryPrefix", ""), text(root, "passagePrefix", ""), text(root, "pooling", "mean"),
+                positiveInt(root, "cpuBatchSize", 1), positiveInt(root, "cudaBatchSize", 4), builtIn,
+                builtIn ? requiredText(root, "repository") : null, builtIn ? requiredText(root, "revision") : null,
+                builtIn ? List.of(JSON.convertValue(root.get("files"), ModelSpec.PinnedFile[].class)) : List.of());
     }
 
-    private static String optionalText(JsonNode root, String name, String fallback) {
-        if (root == null || !root.has(name) || root.get(name).isNull()) { return fallback; }
-        JsonNode node = item(root, name, false);
+    private static String requiredText(JsonNode root, String name) {
+        String value = text(root, name, "");
+        if (value.isBlank()) { throw new IllegalArgumentException(name + " must be a nonblank string"); }
+        return value;
+    }
+
+    private static String text(JsonNode root, String name, String fallback) {
+        JsonNode node = root.get(name);
+        if (node == null || node.isNull()) { return fallback; }
         if (!node.isString()) { throw new IllegalArgumentException(name + " must be a string"); }
         return node.asString();
     }
 
-    private static int optionalPositiveInt(JsonNode root, String name, int fallback) {
-        if (!root.has(name) || root.get(name).isNull()) { return fallback; }
-        JsonNode node = item(root, name, false);
-        if (!node.isIntegralNumber()) { throw new IllegalArgumentException(name + " must be a positive integer"); }
-        int value = node.asInt();
-        if (value < 1) { throw new IllegalArgumentException(name + " must be a positive integer"); }
-        return value;
-    }
-
-    private static JsonNode item(JsonNode root, String name, boolean required) {
-        if (!root.has(name)) {
-            if (required) { throw new IllegalArgumentException(name + " is required"); }
-            return null;
-        }
+    private static int positiveInt(JsonNode root, String name, Integer fallback) {
         JsonNode node = root.get(name);
-        if (node.isNull() && !required) { return null; }
-        return node;
+        if (node == null || node.isNull()) {
+            if (fallback == null) { throw new IllegalArgumentException(name + " is required"); }
+            return fallback;
+        }
+        if (!node.isIntegralNumber() || !node.canConvertToInt() || node.asInt() < 1) {
+            throw new IllegalArgumentException(name + " must be a positive integer");
+        }
+        return node.asInt();
     }
 }

@@ -1,5 +1,6 @@
 package mail.mcp.source.imap;
 
+import mail.mcp.TestSettings;
 import mail.mcp.connections.AuthKind;
 import mail.mcp.connections.ConnectionDefinition;
 import mail.mcp.connections.ConnectionType;
@@ -12,14 +13,17 @@ import org.eclipse.angus.mail.iap.ProtocolException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.nio.charset.StandardCharsets;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
 
+import static mail.mcp.TestSettings.FETCH_SIZE;
+import static mail.mcp.TestSettings.MAX_MIME;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -28,8 +32,13 @@ class ImapClientTest {
     private static final byte[] MIME = ("From: test@example.com\r\nTo: reader@example.org\r\n"
             + "Subject: Synthetic IMAP\r\n\r\nSynthetic body, never real mail.\r\n").getBytes(StandardCharsets.US_ASCII);
 
+    static ImapClient testClient(FakeImapServer server) {
+        return new ImapClient(settings(server.port()), false, null, FETCH_SIZE);
+    }
+
     private static ImapSettings settings(int port) {
-        return new ImapSettings("127.0.0.1", port, true, AuthKind.APP_PASSWORD, "user", "synthetic-test-value");
+        return new ImapSettings("127.0.0.1", port, true, AuthKind.APP_PASSWORD, "user", mail.mcp.connections.Secret.of("synthetic-test-value"), null,
+                Duration.ofSeconds(15), Duration.ofSeconds(120), Duration.ofSeconds(15));
     }
 
     @Test void objectIdEmailIdIsFetchedAsStableId() throws Exception {
@@ -45,7 +54,7 @@ class ImapClientTest {
                 new FakeImapServer.Item(44, MIME).emailId("a".repeat(255)),
                 new FakeImapServer.Item(45, MIME));
         try (var server = new FakeImapServer("objectid", folder);
-             var client = new ImapClient(settings(server.port()), false)) {
+             var client = testClient(server)) {
             client.listFolders();
             int capabilities = (int) server.commands.stream().filter(c -> c.equals("CAPABILITY")).count();
             assertThat(client.objectIdExtensions()).isTrue();
@@ -95,7 +104,7 @@ class ImapClientTest {
                 new FakeImapServer.Item(42, MIME).emailId("Fiction_Az-09").gmail("123", "\\Inbox"));
         for (String mode : List.of("login", "gmail-objectid")) {
             try (var server = new FakeImapServer(mode, folder);
-                 var client = new ImapClient(settings(server.port()), false)) {
+                 var client = testClient(server)) {
                 assertThat(client.objectIdExtensions()).isFalse();
                 var uids = client.folderUids("INBOX");
                 assertThat(uids.emailIds()).isEmpty();
@@ -125,7 +134,7 @@ class ImapClientTest {
         var messages = java.util.stream.IntStream.range(0, invalid.size())
                 .mapToObj(i -> new FakeImapServer.Item(i + 1, MIME).emailId(invalid.get(i))).toList();
         try (var server = new FakeImapServer("objectid", new FakeImapServer.MailFolder("INBOX", 7, List.of(), messages));
-             var client = new ImapClient(settings(server.port()), false)) {
+             var client = testClient(server)) {
             var uids = client.folderUids("INBOX");
             assertThat(uids.emailIds()).isEmpty();
             var metadata = client.metadata("INBOX", 7, uids.uids());
@@ -162,7 +171,7 @@ class ImapClientTest {
         var messages = java.util.stream.LongStream.rangeClosed(1, 205)
                 .mapToObj(uid -> new FakeImapServer.Item(uid, MIME, 987654L, "")).toList();
         var folder = new FakeImapServer.MailFolder("INBOX", 7, List.of(), messages);
-        try (var server = new FakeImapServer(folder); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(folder); var client = testClient(server)) {
             var uids = client.folderUids("INBOX");
             var result = client.metadata("INBOX", uids.uidValidity(), uids.uids());
             assertThat(result).hasSize(205).containsOnlyKeys(uids.uids().stream().map(String::valueOf).toArray(String[]::new));
@@ -184,7 +193,7 @@ class ImapClientTest {
     }
 
     @Test void metadataRejectsUidValidityChange() throws Exception {
-        try (var server = new FakeImapServer(); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(); var client = testClient(server)) {
             var snapshot = client.folderUids("INBOX");
             server.nextUidValidity = 8L;
             assertThatThrownBy(() -> client.metadata("INBOX", snapshot.uidValidity(), snapshot.uids()))
@@ -200,7 +209,7 @@ class ImapClientTest {
         String two = FakeImapServer.ENVELOPE.replace("((NIL NIL \"Sender\" \"example.com\"))",
                 "((NIL NIL \"Sender\" \"example.com\") (NIL NIL \"Other\" \"example.com\"))");
         try (var server = new FakeImapServer(new FakeImapServer.MailFolder("INBOX", new FakeImapServer.Item(42, MIME, 123, "", two)));
-             var client = new ImapClient(settings(server.port()), false)) {
+             var client = testClient(server)) {
             var result = client.metadata("INBOX", 7, List.of(42L, 99L));
             assertThat(result).containsOnlyKeys("42");
             assertThat(result.get("42").fingerprint().from()).isNull();
@@ -210,7 +219,7 @@ class ImapClientTest {
     }
 
     @Test void metadataSignInRejectionIsNotRetried() throws Exception {
-        try (var server = new FakeImapServer(true, false, "login"); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(true, false, "login"); var client = testClient(server)) {
             assertThatThrownBy(() -> client.metadata("INBOX", 7, List.of(42L))).isInstanceOf(ImapException.class)
                     .hasMessageContaining("sign-in rejected");
             assertThatThrownBy(() -> client.metadata("INBOX", 7, List.of(42L))).isInstanceOf(ImapException.class)
@@ -220,7 +229,7 @@ class ImapClientTest {
     }
 
     @Test void folderUidsAndDownloadUseOneAuthenticatedSocket() throws Exception {
-        try (var server = new FakeImapServer(); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(); var client = testClient(server)) {
             var folders = client.listFolders();
             assertThat(folders).hasSize(2);
             assertThat(folders.get(1).holdsMessages()).isFalse();
@@ -244,7 +253,7 @@ class ImapClientTest {
     }
 
     @Test void refusedCredentialsAreNeverRetriedAndProviderTextIsWithheld() throws Exception {
-        try (var server = new FakeImapServer(true, false, "login"); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(true, false, "login"); var client = testClient(server)) {
             assertThatThrownBy(client::listFolders).isInstanceOf(ImapException.class)
                     .hasMessageContaining("sign-in rejected").hasMessageNotContaining("private-server-text");
             assertThatThrownBy(client::listFolders).isInstanceOf(ImapException.class).hasMessageContaining("closed");
@@ -254,7 +263,7 @@ class ImapClientTest {
 
     @Test void plainAuthenticationAlsoUsesOneCredentialExchange() throws Exception {
         try (var server = new FakeImapServer(false, false, "plain");
-             var client = new ImapClient(settings(server.port()), false)) {
+             var client = testClient(server)) {
             assertThat(client.listFolders()).hasSize(2);
             assertThat(client.folderUids("INBOX").uids()).containsExactly(42L);
             assertThat(client.download("INBOX", 42, temp.resolve("plain.eml"), 1024).size()).isEqualTo(MIME.length);
@@ -266,7 +275,7 @@ class ImapClientTest {
 
     @Test void rejectedPlainDoesNotFallBackToAdvertisedLogin() throws Exception {
         try (var server = new FakeImapServer(true, false, "plain");
-             var client = new ImapClient(settings(server.port()), false)) {
+             var client = testClient(server)) {
             assertThatThrownBy(client::listFolders).isInstanceOf(ImapException.class).hasMessageContaining("sign-in rejected");
             assertThatThrownBy(client::listFolders).isInstanceOf(ImapException.class).hasMessageContaining("closed");
             assertThat(server.commands.stream().filter(s -> s.startsWith("AUTHENTICATE ")))
@@ -278,7 +287,7 @@ class ImapClientTest {
     @Test void oauthWorksWithAndWithoutSaslInitialResponse() throws Exception {
         for (String mode : List.of("oauth", "oauth-ir")) {
             try (var server = new FakeImapServer(false, false, mode);
-                 var client = new ImapClient(oauthSettings(server.port()), false, () -> "FICTION_ACCESS")) {
+                 var client = new ImapClient(oauthSettings(server.port()), false, () -> "FICTION_ACCESS", FETCH_SIZE)) {
                 assertThat(client.listFolders()).hasSize(2);
                 assertThat(client.folderUids("INBOX").uids()).containsExactly(42L);
                 assertThat(client.download("INBOX", 42, temp.resolve(mode + ".eml"), 1024).size()).isEqualTo(MIME.length);
@@ -290,7 +299,7 @@ class ImapClientTest {
 
     @Test void oauthErrorChallengeIsAcknowledgedEmptyWithoutResendingTokenOrFallingBack() throws Exception {
         try (var server = new FakeImapServer(true, false, "oauth-ir");
-             var client = new ImapClient(oauthSettings(server.port()), false, () -> "FICTION_ACCESS")) {
+             var client = new ImapClient(oauthSettings(server.port()), false, () -> "FICTION_ACCESS", FETCH_SIZE)) {
             assertThatThrownBy(client::listFolders).isInstanceOf(ImapException.class).hasMessageContaining("sign-in rejected")
                     .hasMessageNotContaining("FICTION_ACCESS");
             assertThatThrownBy(client::listFolders).isInstanceOf(ImapException.class).hasMessageContaining("closed");
@@ -301,7 +310,7 @@ class ImapClientTest {
 
     @Test void missingXoauth2CapabilityDoesNotSendTokenThroughLoginFallback() throws Exception {
         try (var server = new FakeImapServer(false, false, "plain");
-             var client = new ImapClient(oauthSettings(server.port()), false, () -> "FICTION_ACCESS")) {
+             var client = new ImapClient(oauthSettings(server.port()), false, () -> "FICTION_ACCESS", FETCH_SIZE)) {
             assertThatThrownBy(client::listFolders).isInstanceOf(ImapException.class);
             assertThat(server.commands).noneMatch(s -> s.startsWith("LOGIN ") || s.startsWith("AUTHENTICATE"));
         }
@@ -313,7 +322,7 @@ class ImapClientTest {
                         "\\Seen \\Flagged \\Answered \\Deleted \\Draft \\Recent zebra Alpha beta "
                                 + "$Forwarded $MDNSent $Junk $NotJunk $label1 $label5 Junk nonjunk NOTJUNK"),
                 new FakeImapServer.Item(43, MIME));
-        try (var server = new FakeImapServer(folder); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(folder); var client = testClient(server)) {
             var uids = client.folderUids("INBOX");
             assertThat(uids.keywords().get(42L)).containsExactly("Alpha", "beta", "zebra");
             assertThat(uids.keywords().get(43L)).isEmpty();
@@ -341,7 +350,7 @@ class ImapClientTest {
                         .gmail("1234567890123456789", "\\All \\Inbox GmailTag"),
                 new FakeImapServer.Item(43, MIME, MIME.length, "Project"),
                 new FakeImapServer.Item(44, MIME, MIME.length, "Project").gmail("444", ""));
-        try (var server = new FakeImapServer("gmail", folder); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer("gmail", folder); var client = testClient(server)) {
             var uids = client.folderUids("INBOX");
             assertThat(uids.keywords()).isEmpty();
             assertThat(uids.gmail().get(42L).labels()).containsExactly("GmailTag", "Inbox");
@@ -359,7 +368,7 @@ class ImapClientTest {
     @Test void gmailUidListingAndMetadataFetchMessageIdAndLabels() throws Exception {
         var folder = new FakeImapServer.MailFolder("INBOX",
                 new FakeImapServer.Item(42, MIME, MIME.length, "\\Seen").gmail("1234567890123456789", "\\Inbox \\Sent"));
-        try (var server = new FakeImapServer("gmail", folder); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer("gmail", folder); var client = testClient(server)) {
             assertThat(client.gmailExtensions()).isTrue();
             var uids = client.folderUids("INBOX");
             var observed = uids.gmail().get(42L);
@@ -379,13 +388,13 @@ class ImapClientTest {
         String russian = org.eclipse.angus.mail.imap.protocol.BASE64MailboxEncoder.encode("Важное");
         var folder = new FakeImapServer.MailFolder("INBOX",
                 new FakeImapServer.Item(42, MIME).gmail("42", "\\All \"my label\" " + russian));
-        try (var server = new FakeImapServer("gmail", folder); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer("gmail", folder); var client = testClient(server)) {
             assertThat(client.folderUids("INBOX").gmail().get(42L).labels()).containsExactly("my label", "Важное");
         }
     }
 
     @Test void gmailExtensionIsAbsentForOtherServers() throws Exception {
-        try (var server = new FakeImapServer(); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(); var client = testClient(server)) {
             assertThat(client.gmailExtensions()).isFalse();
             var uids = client.folderUids("INBOX");
             client.metadata("INBOX", uids.uidValidity(), uids.uids());
@@ -395,13 +404,14 @@ class ImapClientTest {
     }
 
     private static ImapSettings oauthSettings(int port) {
-        return new ImapSettings("127.0.0.1", port, true, AuthKind.OAUTH2, "user", null);
+        return new ImapSettings("127.0.0.1", port, true, AuthKind.OAUTH2, "user", null, null,
+                Duration.ofSeconds(15), Duration.ofSeconds(120), Duration.ofSeconds(15));
     }
 
     @Test void declaredSizeOverLimitIsTooLargeWithoutBodyFetch() throws Exception {
         Path target = temp.resolve("existing.eml");
         Files.writeString(target, "existing");
-        try (var server = new FakeImapServer(); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(); var client = testClient(server)) {
             assertThatThrownBy(() -> client.download("INBOX", 42, target, 12))
                     .isInstanceOfSatisfying(MessageUnavailableException.class, e -> {
                         assertThat(e.reason()).isEqualTo(MessageUnavailableException.Reason.TOO_LARGE);
@@ -418,9 +428,9 @@ class ImapClientTest {
         byte[] large = new byte[1024 * 1024 + 17];
         new java.util.Random(42).nextBytes(large);
         var folder = new FakeImapServer.MailFolder("INBOX", new FakeImapServer.Item(42, large));
-        try (var server = new FakeImapServer(folder); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(folder); var client = testClient(server)) {
             Path target = temp.resolve("multi-block.eml");
-            var result = client.download("INBOX", 42, target, ImapClient.DEFAULT_MAX_MIME_BYTES);
+            var result = client.download("INBOX", 42, target, MAX_MIME);
             assertThat(Files.readAllBytes(target)).isEqualTo(large);
             assertThat(result.size()).isEqualTo(large.length);
             assertThat(result.sha256()).isEqualTo(HexFormat.of().formatHex(
@@ -440,7 +450,7 @@ class ImapClientTest {
         byte[] large = "x".repeat(600000).getBytes(StandardCharsets.US_ASCII);
         var folder = new FakeImapServer.MailFolder("INBOX",
                 new FakeImapServer.Item(42, large, 1, ""), new FakeImapServer.Item(43, MIME));
-        try (var server = new FakeImapServer(folder); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(folder); var client = testClient(server)) {
             assertThatThrownBy(() -> client.download("INBOX", 42, temp.resolve("large.eml"), 270000))
                     .isInstanceOfSatisfying(MessageUnavailableException.class,
                             e -> assertThat(e.reason()).isEqualTo(MessageUnavailableException.Reason.TOO_LARGE));
@@ -455,7 +465,7 @@ class ImapClientTest {
     @Test void successfulDownloadNeverReplacesAnExistingOriginal() throws Exception {
         Path target = temp.resolve("existing.eml");
         Files.writeString(target, "existing original");
-        try (var server = new FakeImapServer(); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(); var client = testClient(server)) {
             assertThatThrownBy(() -> client.download("INBOX", 42, target, 1024))
                     .isInstanceOf(ImapException.class).hasMessageContaining("save IMAP MIME");
         }
@@ -464,7 +474,7 @@ class ImapClientTest {
     }
 
     @Test void emptyFolderHasNoUidsAndSendsNoFetch() throws Exception {
-        try (var server = new FakeImapServer(false, true, "login"); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(false, true, "login"); var client = testClient(server)) {
             var uids = client.folderUids("INBOX");
             assertThat(uids.uidValidity()).isEqualTo(7);
             assertThat(uids.uids()).isEmpty();
@@ -485,7 +495,7 @@ class ImapClientTest {
     @Test void productionFactoryIsLazyAndRequiresVerifiedTls() {
         var d = new ConnectionDefinition("gmail", null, ConnectionType.IMAP, AuthKind.APP_PASSWORD,
                 null, settings(1), temp, null);
-        try (var live = MailConnectionFactory.standard().create(d)) {
+        try (var live = MailConnectionFactory.standard(MAX_MIME, FETCH_SIZE).create(d)) {
             try (var source = live.openSource(); var other = live.openSource()) {
                 assertThat(source).isInstanceOf(ImapMailSource.class); // port 1 is never contacted
                 assertThat(other).isNotSameAs(source);
@@ -493,19 +503,20 @@ class ImapClientTest {
         }
         var ews = new ConnectionDefinition("work", null, ConnectionType.EWS, AuthKind.NTLM,
                 new EwsSettings(URI.create("https://127.0.0.1:1/EWS/Exchange.asmx"), AuthKind.NTLM,
-                        "user", "synthetic-test-value", null, EwsSettings.DEFAULT_CONNECT_TIMEOUT,
-                        EwsSettings.DEFAULT_READ_TIMEOUT), null, temp, null);
-        try (var live = MailConnectionFactory.standard().create(ews)) {
+                        "user", "synthetic-test-value", null, Duration.ofSeconds(15),
+                        Duration.ofSeconds(120)), null, temp, null);
+        try (var live = MailConnectionFactory.standard(MAX_MIME, FETCH_SIZE).create(ews)) {
             try (var source = live.openSource(); var other = live.openSource()) {
                 assertThat(source).isInstanceOf(EwsMailSource.class); // port 1 is never contacted
                 assertThat(other).isNotSameAs(source);
             }
         }
-        var p = ImapClient.properties();
+        var p = ImapClient.properties(settings(993), FETCH_SIZE);
         assertThat(p.getProperty("mail.imaps.ssl.checkserveridentity")).isEqualTo("true");
         assertThat(p).doesNotContainKey("mail.imaps.ssl.trust");
         assertThatThrownBy(() -> new ImapClient(new ImapSettings("imap.example.com", 993, false,
-                AuthKind.APP_PASSWORD, "user", "synthetic"))).isInstanceOf(IllegalArgumentException.class);
+                AuthKind.APP_PASSWORD, "user", mail.mcp.connections.Secret.of("synthetic"), null,
+                Duration.ofSeconds(15), Duration.ofSeconds(120), Duration.ofSeconds(15)), FETCH_SIZE)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test void guardAllowsCloseOfAnExaminedMailbox() throws Exception {
@@ -515,7 +526,7 @@ class ImapClientTest {
     @Test void switchingFoldersClosesTheExaminedFolderWithoutSecondSignIn() throws Exception {
         try (var server = new FakeImapServer(new FakeImapServer.MailFolder("A", new FakeImapServer.Item(1, MIME)),
                 new FakeImapServer.MailFolder("B", new FakeImapServer.Item(2, MIME)));
-             var client = new ImapClient(settings(server.port()), false)) {
+             var client = testClient(server)) {
             client.folderUids("A");
             client.folderUids("B");
             client.download("A", 1, temp.resolve("a.eml"), 1024);
@@ -529,7 +540,7 @@ class ImapClientTest {
     @Test void folderDeletedDuringTheSessionIsGoneAndSessionContinues() throws Exception {
         try (var server = new FakeImapServer(new FakeImapServer.MailFolder("A", new FakeImapServer.Item(1, MIME)),
                 new FakeImapServer.MailFolder("B", new FakeImapServer.Item(2, MIME)));
-             var client = new ImapClient(settings(server.port()), false)) {
+             var client = testClient(server)) {
             client.folderUids("A");
             server.deleted.add("B");
             assertThatThrownBy(() -> client.download("B", 2, temp.resolve("b.eml"), 1024))
@@ -545,7 +556,7 @@ class ImapClientTest {
     }
 
     @Test void goneUidIsUnavailableAndSessionContinues() throws Exception {
-        try (var server = new FakeImapServer(); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(); var client = testClient(server)) {
             assertThatThrownBy(() -> client.download("INBOX", 99, temp.resolve("gone.eml"), 1024))
                     .isInstanceOfSatisfying(MessageUnavailableException.class, e -> {
                         assertThat(e.reason()).isEqualTo(MessageUnavailableException.Reason.GONE);
@@ -559,7 +570,7 @@ class ImapClientTest {
     }
 
     @Test void invalidDownloadArgumentsAreRejectedBeforeAnyCommand() throws Exception {
-        try (var server = new FakeImapServer(); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(); var client = testClient(server)) {
             for (String folder : new String[] {null, "", " "}) {
                 assertThatThrownBy(() -> client.download(folder, 42, temp.resolve("invalid.eml"), 1024))
                         .isInstanceOf(IllegalArgumentException.class);
@@ -578,7 +589,7 @@ class ImapClientTest {
         var invalidFolders = List.of(new FakeImapServer.MailFolder("INBOX", 0, List.of(), List.of()),
                 new FakeImapServer.MailFolder("INBOX", new FakeImapServer.Item(0, MIME)));
         for (var folder : invalidFolders) {
-            try (var server = new FakeImapServer(folder); var client = new ImapClient(settings(server.port()), false)) {
+            try (var server = new FakeImapServer(folder); var client = testClient(server)) {
                 assertThatThrownBy(() -> client.folderUids("INBOX")).isInstanceOfSatisfying(ImapException.class,
                         e -> assertThat(e.kind()).isEqualTo(ImapException.Kind.PROTOCOL));
                 assertThatThrownBy(client::listFolders).isInstanceOf(ImapException.class).hasMessageContaining("closed");
@@ -589,7 +600,7 @@ class ImapClientTest {
 
     @Test void zeroByteMimeIsProtocolFailureAndRemovesPartial() throws Exception {
         try (var server = new FakeImapServer(new FakeImapServer.MailFolder("INBOX", new FakeImapServer.Item(1, new byte[0])));
-             var client = new ImapClient(settings(server.port()), false)) {
+             var client = testClient(server)) {
             assertThatThrownBy(() -> client.download("INBOX", 1, temp.resolve("empty.eml"), 1024))
                     .isInstanceOfSatisfying(ImapException.class,
                             e -> assertThat(e.kind()).isEqualTo(ImapException.Kind.PROTOCOL));
@@ -599,7 +610,7 @@ class ImapClientTest {
     }
 
     @Test void metadataRefreshesSeenAndFlaggedWithoutWrites() throws Exception {
-        try (var server = new FakeImapServer(); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(); var client = testClient(server)) {
             var uids = client.folderUids("INBOX");
             server.metadataFlags = "\\Seen \\Flagged";
             var first = client.metadata("INBOX", uids.uidValidity(), uids.uids()).get("42");
@@ -628,7 +639,7 @@ class ImapClientTest {
         logger.addAppender(logs);
         try (var server = new FakeImapServer(new FakeImapServer.MailFolder("INBOX",
                 new FakeImapServer.Item(1, MIME), new FakeImapServer.Item(2, MIME), new FakeImapServer.Item(3, MIME)));
-             var client = new ImapClient(settings(server.port()), false)) {
+             var client = testClient(server)) {
             var uids = client.folderUids("INBOX");
             server.malformedMetadataUid = 2L;
             var result = client.metadata("INBOX", uids.uidValidity(), uids.uids());
@@ -658,11 +669,11 @@ class ImapClientTest {
         logs.start();
         logger.addAppender(logs);
         try {
-            try (var server = new FakeImapServer(); var client = new ImapClient(settings(server.port()), false)) {
+            try (var server = new FakeImapServer(); var client = testClient(server)) {
                 server.rejectMetadata = true;
                 assertThatThrownBy(() -> client.metadata("INBOX", 7, List.of(42L))).isInstanceOf(ImapException.class);
             }
-            try (var server = new FakeImapServer(); var client = new ImapClient(settings(server.port()), false)) {
+            try (var server = new FakeImapServer(); var client = testClient(server)) {
                 assertThatThrownBy(() -> client.metadata("INBOX", 8, List.of(42L))).isInstanceOf(ImapException.class);
             }
             var lines = logs.list.stream().map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage).toList();
@@ -688,7 +699,7 @@ class ImapClientTest {
     }
 
     @Test void metadataFetchRefusalIsSanitizedAndNeverRetried() throws Exception {
-        try (var server = new FakeImapServer(); var client = new ImapClient(settings(server.port()), false)) {
+        try (var server = new FakeImapServer(); var client = testClient(server)) {
             server.rejectMetadata = true;
             assertThatThrownBy(() -> client.metadata("INBOX", 7, List.of(42L)))
                     .isInstanceOf(ImapException.class).hasNoCause().hasMessage("IMAP operation failed; no automatic retry");
@@ -698,4 +709,13 @@ class ImapClientTest {
         }
     }
 
+    @Test void appliesImapTimeoutsAndFetchSize() {
+        var imap = new ImapSettings("mail.example.com", 993, true, AuthKind.APP_PASSWORD, "user", null, null,
+                Duration.ofSeconds(7), Duration.ofSeconds(11), Duration.ofSeconds(9));
+        var props = ImapClient.properties(imap, 32768);
+        assertThat(props.getProperty("mail.imaps.connectiontimeout")).isEqualTo("7000");
+        assertThat(props.getProperty("mail.imaps.timeout")).isEqualTo("11000");
+        assertThat(props.getProperty("mail.imaps.writetimeout")).isEqualTo("9000");
+        assertThat(props.getProperty("mail.imaps.fetchsize")).isEqualTo("32768");
+    }
 }

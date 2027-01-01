@@ -64,8 +64,8 @@ restrictions and the OAuth2 alternative.
 
 ## pandoc not found
 
-`pandoc not found; install pandoc and put it on PATH`. Run `pandoc --version` in a new terminal.
-If it is not found, install pandoc and add the directory containing its executable to `PATH`. A
+`pandoc not found; check PATH or mail-mcp.conversion.pandoc-executable`. Run `pandoc --version` in a new terminal.
+Install pandoc and add its directory to `PATH`, or specify its [executable path](clients.md#processing-settings). A
 successful terminal check does not update an already running MCP client's environment: fully
 close and reopen the client so that the server inherits the new `PATH`.
 

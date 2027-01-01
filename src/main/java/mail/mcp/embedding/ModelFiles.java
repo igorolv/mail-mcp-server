@@ -35,15 +35,17 @@ public final class ModelFiles {
     private static final ConcurrentHashMap<Path, ReentrantLock> JVM_LOCKS = new ConcurrentHashMap<>();
     private final String baseUrl;
     private final HttpClient http;
+    private final Duration requestTimeout;
 
-    public ModelFiles() {
+    public ModelFiles(Duration connectTimeout, Duration requestTimeout) {
         this(ModelCatalog.HUGGING_FACE, HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(30)).build());
+                .connectTimeout(connectTimeout).build(), requestTimeout);
     }
 
     /** Test seam: a loopback base URL and the caller's HTTP client. Production keeps HTTPS Hugging Face. */
-    public ModelFiles(String baseUrl, HttpClient http) {
+    public ModelFiles(String baseUrl, HttpClient http, Duration requestTimeout) {
+        this.requestTimeout = requestTimeout;
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         this.http = http;
     }
@@ -151,7 +153,7 @@ public final class ModelFiles {
         try {
             HttpResponse<InputStream> response;
             try {
-                response = http.send(HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofMinutes(30))
+                response = http.send(HttpRequest.newBuilder(URI.create(url)).timeout(requestTimeout)
                         .GET().build(), HttpResponse.BodyHandlers.ofInputStream());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

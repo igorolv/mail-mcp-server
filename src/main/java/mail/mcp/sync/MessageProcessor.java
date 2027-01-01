@@ -7,6 +7,7 @@ import mail.mcp.convert.Pandoc;
 import mail.mcp.convert.PandocException;
 import mail.mcp.mime.Containers;
 import mail.mcp.mime.MimeReader;
+import mail.mcp.model.IndexingOptions;
 import mail.mcp.model.MessageMeta;
 import mail.mcp.model.MessageState;
 import mail.mcp.store.MessageStore;
@@ -23,17 +24,21 @@ import java.util.function.Consumer;
 public final class MessageProcessor {
     private final MessageStore store;
     private final Pandoc pandoc;
+    private final IndexingOptions options;
     private final Consumer<String> warning;
 
-    public MessageProcessor(MessageStore store, Pandoc pandoc) {
-        this(store, pandoc, org.slf4j.LoggerFactory.getLogger(MessageProcessor.class)::warn);
+    public MessageProcessor(MessageStore store, Pandoc pandoc, IndexingOptions options) {
+        this(store, pandoc, options, org.slf4j.LoggerFactory.getLogger(MessageProcessor.class)::warn);
     }
 
-    public MessageProcessor(MessageStore store, Pandoc pandoc, Consumer<String> warning) {
+    public MessageProcessor(MessageStore store, Pandoc pandoc, IndexingOptions options, Consumer<String> warning) {
+        this.options = options;
         this.warning = warning;
         this.store = store;
         this.pandoc = pandoc;
     }
+
+    IndexingOptions options() { return options; }
 
     public Processed process(MessageMeta meta) {
         var directory = store.messageDir(meta.key());
@@ -69,15 +74,15 @@ public final class MessageProcessor {
         var parsed = MimeReader.read(directory.resolve(MessageStore.MESSAGE_FILE), extract ? attachments : null);
         var message = Containers.expand(parsed.message(), attachments, extract);
         String body = parsed.html() ? pandoc.htmlToMarkdown(parsed.body()) : parsed.body();
-        var chunks = new ArrayList<>(MarkdownChunker.split(null, body));
+        var chunks = new ArrayList<>(MarkdownChunker.split(null, body, options.maxChars()));
         for (var attachment : message.attachments()) {
             var path = attachments.resolve(attachment.file());
             if (!Files.isRegularFile(path)) {
                 warning.accept("Attachment original unavailable");
                 continue;
             }
-            AttachmentText.toMarkdown(path, attachment, pandoc)
-                    .ifPresent(text -> chunks.addAll(MarkdownChunker.split(attachment.file(), text)));
+            AttachmentText.toMarkdown(path, attachment, pandoc, options)
+                    .ifPresent(text -> chunks.addAll(MarkdownChunker.split(attachment.file(), text, options.maxChars())));
         }
         return new Processed(meta, message, List.copyOf(chunks));
     }

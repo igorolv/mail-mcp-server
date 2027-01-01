@@ -1,5 +1,6 @@
 package mail.mcp.sync;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.convert.Pandoc;
 import mail.mcp.convert.XlsxText;
@@ -10,9 +11,9 @@ import mail.mcp.mime.MimeReader;
 import mail.mcp.model.MessageMeta;
 import mail.mcp.model.MessageState;
 import mail.mcp.store.MessageStore;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -26,6 +27,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
+import static mail.mcp.TestSettings.INDEXING;
 import static mail.mcp.convert.PandocTest.pandocAvailable;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -34,7 +36,7 @@ class MessageProcessorTest {
     @TempDir Path temp;
 
     private MessageStore store() { return new MessageStore(temp, new JsonConfig().mailMcpObjectMapper()); }
-    private MessageProcessor processor() { return new MessageProcessor(store(), new Pandoc("pandoc")); }
+    private MessageProcessor processor() { return new MessageProcessor(store(), new Pandoc("pandoc"), INDEXING); }
 
     private MessageMeta message(String id) throws Exception {
         var store = store();
@@ -141,7 +143,7 @@ class MessageProcessorTest {
         assertThat(Files.readAllBytes(eml)).isEqualTo(original);
 
         var html = message("M07");
-        result = new MessageProcessor(store(), new Pandoc("nonexistent-pandoc-it05")).process(html);
+        result = new MessageProcessor(store(), new Pandoc("nonexistent-pandoc-it05"), INDEXING).process(html);
         assertThat(result.meta().state()).isEqualTo(MessageState.FAILED);
         assertThat(result.meta().error()).isEqualTo("pandoc I/O failed");
     }
@@ -237,7 +239,7 @@ class MessageProcessorTest {
         Files.writeString(attachments.resolve("1__first.txt.md"), "Saved Markdown");
         Files.delete(attachments.resolve("3__last.txt"));
         var before = snapshot(directory);
-        var loaded = new MessageProcessor(store(), new Pandoc("unused")).load(result.meta());
+        var loaded = new MessageProcessor(store(), new Pandoc("unused"), INDEXING).load(result.meta());
         assertThat(attachmentsText(loaded)).isEqualTo("First attachment");
         assertThat(snapshot(directory)).isEqualTo(before);
         Files.delete(attachments.resolve("1__first.txt"));
@@ -391,7 +393,7 @@ class MessageProcessorTest {
         var result = processor().process(archiveMessage());
         var directory = store().messageDir(result.meta().key());
         var before = snapshot(directory);
-        var loader = new MessageProcessor(store(), new Pandoc("unused"));
+        var loader = new MessageProcessor(store(), new Pandoc("unused"), INDEXING);
         assertThat(loader.load(result.meta())).isEqualTo(result);
         assertThat(snapshot(directory)).isEqualTo(before);
         // Old messages can list an entry before reprocessing has saved it or its Markdown.
@@ -450,7 +452,7 @@ class MessageProcessorTest {
         assertThat(Files.readAllBytes(eml)).isEqualTo(original);
         assertThat(Files.getLastModifiedTime(eml)).isEqualTo(emlTime);
         var before = snapshot(directory);
-        assertThat(new MessageProcessor(store(), new Pandoc("unused")).load(result.meta())).isEqualTo(result);
+        assertThat(new MessageProcessor(store(), new Pandoc("unused"), INDEXING).load(result.meta())).isEqualTo(result);
         assertThat(snapshot(directory)).isEqualTo(before);
     }
 

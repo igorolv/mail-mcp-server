@@ -1,5 +1,6 @@
 package mail.mcp.tools;
 
+import mail.mcp.TestSettings;
 import mail.mcp.config.JsonConfig;
 import mail.mcp.connections.AuthKind;
 import mail.mcp.connections.ConnectionDefinition;
@@ -28,7 +29,7 @@ class SyncToolsTest {
                 ConnectionType.IMAP, AuthKind.APP_PASSWORD, null, null, dir, null)),
                 d -> { throw new AssertionError("no source"); });
         return new SyncTools(registry, new SyncService(registry,
-                () -> { throw new AssertionError("no pandoc"); }, mapper), mapper);
+                () -> { throw new AssertionError("no pandoc"); }, mapper, TestSettings.disabled(), TestSettings.INDEXING), mapper);
     }
 
     @Test void syncStatusIsNeverWithoutAFile() {

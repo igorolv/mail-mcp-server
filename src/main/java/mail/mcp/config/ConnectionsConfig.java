@@ -21,8 +21,9 @@ import tools.jackson.databind.ObjectMapper;
 public class ConnectionsConfig {
 
     @Bean
-    public MailConnectionFactory mailConnectionFactory() {
-        return MailConnectionFactory.standard();
+    public MailConnectionFactory mailConnectionFactory(MailMcpProperties properties) {
+        var sync = properties.sync();
+        return MailConnectionFactory.standard(sync.maxMessageSize().toBytes(), Math.toIntExact(sync.imapFetchSize().toBytes()));
     }
 
     @Bean(destroyMethod = "close")

@@ -8,7 +8,6 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -40,32 +39,13 @@ public final class EmbeddingService implements AutoCloseable {
     private volatile Loaded loaded;
     private volatile boolean closed;
 
-    public EmbeddingService(Path dataDir, String modelSetting, String onnxDevice) {
-        this(dataDir, modelSetting, onnxDevice, new ModelFiles(), OnnxEmbeddingModel::open);
-    }
-
-    public EmbeddingService(Path dataDir, String modelSetting, String onnxDevice, BackendLoader loader) {
-        this(dataDir, modelSetting, onnxDevice, new ModelFiles(), loader);
-    }
-
     public EmbeddingService(Path dataDir, String modelSetting, String onnxDevice, ModelFiles files, BackendLoader loader) {
         String selected = ModelCatalog.selection(modelSetting);
-        if (ModelCatalog.NONE.equals(selected)) {
-            this.modelId = null;
-        } else {
-            this.modelId = selected;
-        }
+        this.modelId = ModelCatalog.NONE.equals(selected) ? null : selected;
         this.dataDir = dataDir;
         this.device = OnnxDevice.parse(onnxDevice == null ? OnnxDevice.DEFAULT_SPEC : onnxDevice);
         this.files = files;
         this.loader = loader;
-    }
-
-    public static EmbeddingService disabled() {
-        return new EmbeddingService(Paths.get("."), ModelCatalog.NONE, OnnxDevice.DEFAULT_SPEC,
-                new ModelFiles(), (dir, spec, device, nativeCache) -> {
-                    throw new IllegalStateException("Embeddings are disabled");
-                });
     }
 
     public boolean enabled() { return modelId != null; }
@@ -100,17 +80,11 @@ public final class EmbeddingService implements AutoCloseable {
         synchronized (loadLock) {
             if (closed) { throw new ModelUnavailableException("Embedding model service is closed"); }
             if (loaded != null) { return; }
-            ModelSpec spec = resolveSpec();
+            ModelSpec spec = spec();
             Path dir = files.modelDir(dataDir, modelId);
             files.ensureForIndexing(spec, dir);
             loadLocked(spec, dir);
         }
-    }
-
-    private ModelSpec resolveSpec() {
-        ModelSpec builtIn = ModelCatalog.findBuiltIn(modelId).orElse(null);
-        if (builtIn != null) { return builtIn; }
-        return ModelCatalog.readCustomSpec(files.modelDir(dataDir, modelId), modelId);
     }
 
     private Loaded load() {
@@ -123,7 +97,7 @@ public final class EmbeddingService implements AutoCloseable {
         synchronized (loadLock) {
             if (closed) { throw new ModelUnavailableException("Embedding model service is closed"); }
             if (loaded != null) { return loaded; }
-            ModelSpec spec = resolveSpec();
+            ModelSpec spec = spec();
             Path dir = files.modelDir(dataDir, modelId);
             files.verifyForRead(spec, dir);
             return loadLocked(spec, dir);
