@@ -12,8 +12,9 @@
 
 MCP server (stdio or Streamable HTTP) for on-premises Microsoft Exchange over EWS and any IMAP mailbox with password
 sign-in, tested on Mail.ru and Gmail. It downloads every message once, converts bodies and
-attachments to Markdown on your machine, builds a Lucene search index, and answers the agent from
-that copy, so text inside PDF, Office and ZIP attachments is searchable in Russian and English.
+attachments to Markdown on your machine, builds a Lucene index with hybrid full-text (BM25) and
+local semantic (vector) search, and answers the agent from that copy, so text inside PDF, Office
+and ZIP attachments is searchable in Russian and English.
 
 **[What's new in 0.1.2](.github/release-notes/v0.1.2.md)**
 
@@ -38,15 +39,14 @@ messages), Mail.ru (about 34,000 messages) and Gmail with an app password.
 - **Attachments are searchable too.** Text from PDF, Word, Excel, PowerPoint, ZIP archives,
   attached emails, Outlook `.msg` and `winmail.dat` is extracted and indexed, so the agent can
   find the contract inside the attachment, not just the message that carried it.
-- **Search that understands word forms.** Russian and English, across subject, body, addresses
-  and attachments. Copies of one message appear once, and conversations are followed across
-  folders ([search](docs/search.md)).
-- **Optional local semantic search.** By default the built-in `user2-small` model (`maxTokens = 4096`)
-  adds local hybrid vector search alongside BM25; `search` chooses hybrid when vectors are enabled
-  and a compatible model is present and falls back to lexical search otherwise. The model runs
-  locally with ONNX Runtime (CPU, or optional NVIDIA CUDA; Windows/Linux x64), is installed under
-  `<data-dir>\models\user2-small\` on first indexing, and can be disabled with
-  `MAIL_MCP_EMBEDDING_MODEL=none` or replaced by a manually installed local ONNX model
+- **Hybrid full-text and local semantic search.** Enabled out of the box: Lucene BM25 with Russian
+  and English word forms is fused with local vector embeddings (`user2-small`, `maxTokens = 4096`)
+  across subject, body, addresses and attachments. `search` uses hybrid mode by default and falls
+  back to lexical search if the model is unavailable. Embeddings run locally with ONNX Runtime
+  (CPU, or optional NVIDIA CUDA; Windows/Linux x64), install under
+  `<data-dir>\models\user2-small\` on first indexing, and can be switched off with
+  `MAIL_MCP_EMBEDDING_MODEL=none` or replaced by a manually installed local ONNX model. Copies of
+  one message appear once, and conversations are followed across folders
   ([search](docs/search.md#search-modes), [clients](docs/clients.md#environment-variables)).
 - **Cannot change your mailbox.** Read-only is enforced at the protocol level: write commands are
   rejected before they are sent, and downloading a message does not mark it as read
@@ -179,11 +179,13 @@ pandoc or changed `PATH` while the client was running, fully restart the client.
 
 **5. Download your mail.** Ask the agent: *"Sync my `work` mailbox and tell me when it's done."*
 
-The first sync downloads the whole mailbox and can take a long time, so keep the server running
-(keep the client open for stdio). If the server
-stops, ask again and it continues. A password manager must be unlocked or ask in its own window,
-because the server has no terminal to ask in. For a large mailbox, or to see progress in a
-terminal, use [`mail-sync`](docs/commands.md#mail-sync).
+The first sync downloads the built-in `user2-small` embedding model (about 143 MB, unless
+`MAIL_MCP_EMBEDDING_MODEL=none`) and then the whole mailbox, which can take a long time, so keep
+the server running (keep the client open for stdio). `syncStatus` reports the current stage and
+progress counters (`preparingModel`, `checkingLocal`, `checkingFolders`, `downloading`). If the
+server stops, ask again and it continues. A password manager must be unlocked or ask in its own
+window, because the server has no terminal to ask in. For a large mailbox, or to see progress in
+a terminal, use [`mail-sync`](docs/commands.md#mail-sync).
 
 **6. Try it.** Ask the agent: *"Which mailboxes can you read?"* or *"Find the letters about the
 supply contract in `work` from last week."*
@@ -198,12 +200,12 @@ Every tool except `listConnections` takes a required `connection` argument.
 |---|---|
 | `listConnections` | Configured mailboxes with type, sign-in method, description and configuration errors |
 | `sync` | Starts a background synchronization and returns at once |
-| `syncStatus` | Progress and result of the current or last run |
+| `syncStatus` | Current stage, live progress counters, per-folder counts and result of the current or last run |
 | `listFolders` | Local folders with message counts |
 | `listMessages` | Message cards of one folder, newest first, in pages |
 | `getMessage` | Headers, one body chunk, attachments with chunk counts and original paths |
 | `getAttachment` | One attachment chunk and the original file path when available |
-| `search` | Lexical or optional hybrid semantic search with Russian and English word forms, fields, folder and date filters |
+| `search` | Hybrid (BM25 + local semantic) or lexical search with Russian and English word forms, fields, folder and date filters |
 | `summarizeSenders` | Message counts by sender address or domain, with dates and folders |
 | `getThread` | The conversation of a message across folders, oldest first |
 
@@ -236,7 +238,8 @@ NVIDIA CUDA; `onnxruntime_gpu` 1.20.0 bundles no macOS or ARM64 binaries.
 - Spring Boot `4.2.0`, Spring AI `2.1.1` MCP server (stdio or Spring MVC)
 - Apache HttpClient 5.6.5 (EWS with NTLM), StAX for SOAP
 - Eclipse Angus Mail 2.0.5 (IMAP and MIME parsing)
-- Apache Lucene 10.5.2 (index, Russian and English analysis, highlighting)
+- Apache Lucene 10.5.2 (index, Russian and English analysis, highlighting, HNSW vector search)
+- ONNX Runtime (`onnxruntime_gpu` 1.20.0, CPU and optional NVIDIA CUDA) and DJL Hugging Face Tokenizers 0.40.0
 - pandoc 3.x (external process), Apache PDFBox 3.0.5, Apache POI 5.4.1
 
 ## Documentation
@@ -244,9 +247,9 @@ NVIDIA CUDA; `onnxruntime_gpu` 1.20.0 bundles no macOS or ARM64 binaries.
 | Document | Contents |
 |---|---|
 | [docs/connections.md](docs/connections.md) | The connections file, passwords, Exchange, Mail.ru and Gmail setup |
-| [docs/clients.md](docs/clients.md) | Registering the server with MCP clients, environment variables |
+| [docs/clients.md](docs/clients.md) | Registering the server with MCP clients, environment variables, processing settings |
 | [docs/commands.md](docs/commands.md) | User-run commands, their output and exit codes |
-| [docs/search.md](docs/search.md) | Search syntax, dates, copies, conversations, word forms |
+| [docs/search.md](docs/search.md) | Hybrid and lexical search, query syntax, dates, copies, conversations, word forms |
 | [docs/security.md](docs/security.md) | Read-only protection, sign-in policy, credentials, local data, secret filter |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Common problems and what to check first |
 | [AGENTS.md](AGENTS.md) | Rules for AI agents changing this repository, and the map of engineering documents (`docs/*-agent.md`) |
