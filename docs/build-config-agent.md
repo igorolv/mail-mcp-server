@@ -53,7 +53,7 @@ it waits for JSON-RPC on stdin. Logs go to stderr and to
 
 ## Server settings
 
-Transport settings apply only when Spring starts. `TransportSettings` reads
+Transport settings apply only in server mode. `TransportSettings` reads
 `MAIL_MCP_TRANSPORT` via `mail-mcp.transport`. Boot binds the HTTP address and port
 through `server.*`, and `HttpTransportConfig.HttpProperties` binds the token and allow
 lists through `mail-mcp.http.*`. The user-run commands ignore these settings.
@@ -89,14 +89,13 @@ downloads weights).
 
 To add a setting: add a component to `MailMcpProperties` (or a nested record), a line under
 `mail-mcp:` in `application.yml` with a `MAIL_MCP_*` override, and a row to this table and to
-the table in `docs/clients.md`. Code that runs without Spring (the user-run commands) reads the
-same variables through `MailMcpProperties.fromEnvironment`. Never hard-code `~/.mail-mcp-server`;
-use `resolvedDataDir()`. Tests use `@TempDir`, never the developer's home directory.
+the table in `docs/clients.md`. Both CLI and server use Spring binding for these settings.
+Never hard-code `~/.mail-mcp-server`. Use `resolvedDataDir()`. Tests use `@TempDir`, never the developer's home directory.
 
 ## The connections file
 
-Modeled on jdbc-mcp-server `docs/connections.md` @ `c2c4362`. Read once at startup by
-`connections/ConnectionsLoader`; `ConnectionsLoaderTest` covers the format. To add a key: extend
+Modeled on jdbc-mcp-server `docs/connections.md` @ `c2c4362`. Read once by
+`connections/ConnectionsLoader` at server startup or when a CLI command selects a connection; `ConnectionsLoaderTest` covers the format. To add a key: extend
 the loader and `ConnectionDefinition`, add a test, and add a row to "Connection fields" in
 `docs/connections.md`.
 
@@ -140,14 +139,16 @@ ends the run with the fixed message, never including the program's output.
 
 ## Search analysis
 
-`cli/MailAnalyzeCommand` runs before Spring. It tokenizes and lowercases each argument,
+`cli/MailAnalyzeCommand` tokenizes and lowercases each argument,
 then uses the shared Russian body analyzer to show stems and stop words. It needs no
-configuration, index, pandoc or network access.
+connections file, index, pandoc or network access.
 
 ## User-run commands
 
 Output, exit codes and when to run each command: `docs/commands.md`. All commands dispatch from
-`MailMcpServerApplication.main` before Spring starts (`docs/architecture-agent.md`).
+`MailMcpServerApplication.main` through the same Spring application as the server
+(`docs/architecture-agent.md`). The commands obtain the shared registry through `ObjectFactory`
+after argument validation. Only `mail-sync` enables terminal access for password commands.
 
 ### mail-sync
 
@@ -155,7 +156,7 @@ Run by the user only: `cli/MailSyncCommand` signs in to one real mailbox. The co
 required. Gradle alternative: `.\gradlew.bat mailSync --args="mailru"`.
 
 One run uses one lazy source session and one Lucene writer. It takes the writer lock before any
-network request, reconciles disk and index (every meta.json only when the previous run did not
+mailbox request, reconciles disk and index (every meta.json only when the previous run did not
 complete; otherwise directory keys only, Д30), and discovers changes and metadata for
 all included folders before removals. Unique apparent moves reuse saved content with the same
 UUID and paths; unmatched vanished folders/messages are removed locally. New messages download

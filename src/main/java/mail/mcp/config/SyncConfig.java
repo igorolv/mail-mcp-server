@@ -8,6 +8,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.function.Supplier;
+
 /** Background sync and shared embedding wiring; pandoc is checked only when a run is requested. */
 @Configuration(proxyBeanMethods = false)
 public class SyncConfig {
@@ -17,7 +19,13 @@ public class SyncConfig {
     }
 
     @Bean
-    public SyncService syncService(ConnectionRegistry registry, ObjectMapper mapper, EmbeddingService embeddings) {
-        return new SyncService(registry, Pandoc::locate, mapper, embeddings);
+    public Supplier<Pandoc> pandocLocator() {
+        return Pandoc::locate;
+    }
+
+    @Bean
+    public SyncService syncService(ConnectionRegistry registry, ObjectMapper mapper,
+                                   EmbeddingService embeddings, Supplier<Pandoc> pandocLocator) {
+        return new SyncService(registry, pandocLocator, mapper, embeddings);
     }
 }

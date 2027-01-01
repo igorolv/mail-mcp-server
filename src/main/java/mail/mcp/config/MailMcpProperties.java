@@ -8,7 +8,6 @@ import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.function.UnaryOperator;
 
 /**
  * Top-level server settings: where local data lives, where the connections file is and which
@@ -40,34 +39,7 @@ public record MailMcpProperties(String dataDir, String connectionsFile, boolean 
         this(dataDir, connectionsFile, false, ModelCatalog.DEFAULT_MODEL, OnnxDevice.DEFAULT_SPEC);
     }
 
-    /** Environment variable that overrides {@link #dataDir()}. */
-    public static final String DATA_DIR_ENV = "MAIL_MCP_DATA_DIR";
-
-    /** Environment variable that overrides {@link #connectionsFile()}. */
     public static final String CONNECTIONS_FILE_ENV = "MAIL_MCP_CONNECTIONS_FILE";
-
-    public static final String REDACT_SECRETS_ENV = "MAIL_MCP_REDACT_SECRETS";
-
-    public static final String EMBEDDING_MODEL_ENV = "MAIL_MCP_EMBEDDING_MODEL";
-
-    public static final String ONNX_DEVICE_ENV = "MAIL_MCP_ONNX_DEVICE";
-
-    /**
-     * Settings read straight from the environment, for user-run commands without Spring.
-     * Mirrors the {@code mail-mcp.*} block of {@code application.yml}.
-     */
-    public static MailMcpProperties fromEnvironment(UnaryOperator<String> env) {
-        String redaction = env.apply(REDACT_SECRETS_ENV);
-        if (redaction != null && !redaction.equalsIgnoreCase("true") && !redaction.equalsIgnoreCase("false")) {
-            throw new IllegalArgumentException("MAIL_MCP_REDACT_SECRETS must be true or false");
-        }
-        String model = ModelCatalog.selection(env.apply(EMBEDDING_MODEL_ENV));
-        String device = env.apply(ONNX_DEVICE_ENV);
-        if (device == null) { device = OnnxDevice.DEFAULT_SPEC; }
-        else { OnnxDevice.parse(device); }
-        return new MailMcpProperties(env.apply(DATA_DIR_ENV), env.apply(CONNECTIONS_FILE_ENV),
-                Boolean.parseBoolean(redaction), model, device);
-    }
 
     public Path resolvedDataDir() {
         String dir = dataDir;

@@ -40,9 +40,9 @@ class MailSyncCommandTest {
     }
 
     private int run(MailConnectionFactory factory, String... args) {
-        return MailSyncCommand.run(args, properties(),
-                new PrintStream(output, true, StandardCharsets.UTF_8), factory, () -> new mail.mcp.convert.Pandoc("pandoc"),
-                key -> "SYNTHETIC_TEST_CREDENTIAL");
+        return new MailSyncCommand(CliFixtures.registry(properties(), factory), CliFixtures.MAPPER,
+                () -> new mail.mcp.convert.Pandoc("pandoc"), EmbeddingService.disabled()).run(args,
+                new PrintStream(output, true, StandardCharsets.UTF_8));
     }
 
     private String output() { return output.toString(StandardCharsets.UTF_8); }
@@ -124,10 +124,11 @@ class MailSyncCommandTest {
 
     @Test void missingPandocStopsBeforeSignIn() throws Exception {
         imapConnection();
-        assertThat(MailSyncCommand.run(new String[]{"test"}, properties(),
-                new PrintStream(output, true, StandardCharsets.UTF_8), neverConnect,
+        var command = new MailSyncCommand(CliFixtures.registry(properties(), neverConnect), CliFixtures.MAPPER,
                 () -> { throw new mail.mcp.convert.PandocException("pandoc not found on PATH"); },
-                key -> "SYNTHETIC_TEST_CREDENTIAL")).isEqualTo(2);
+                EmbeddingService.disabled());
+        assertThat(command.run(new String[]{"test"}, new PrintStream(output, true, StandardCharsets.UTF_8)))
+                .isEqualTo(2);
         assertThat(output()).contains("RESULT: FAILED (pandoc not found; install pandoc and put it on PATH)");
         assertThat(temp.resolve("test/index")).doesNotExist();
     }
@@ -215,10 +216,9 @@ class MailSyncCommandTest {
                 assertThat(loads.get()).as("model prepared before opening the source").isEqualTo(1);
                 return new MailConnection(d, () -> source);
             };
-            assertThat(MailSyncCommand.run(new String[] {"test"}, properties,
-                    new PrintStream(output, true, StandardCharsets.UTF_8), factory,
-                    () -> new mail.mcp.convert.Pandoc("unused"), key -> "SYNTHETIC_TEST_CREDENTIAL",
-                    embeddings)).isZero();
+            assertThat(new MailSyncCommand(CliFixtures.registry(properties, factory), CliFixtures.MAPPER,
+                    () -> new mail.mcp.convert.Pandoc("unused"), embeddings).run(new String[] {"test"},
+                    new PrintStream(output, true, StandardCharsets.UTF_8))).isZero();
             assertThat(loads.get()).isEqualTo(1);
             assertThat(output()).contains("  Embedded 0 chunks (0 truncated)");
         }

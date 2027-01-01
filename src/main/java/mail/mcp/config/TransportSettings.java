@@ -1,5 +1,6 @@
 package mail.mcp.config;
 
+import mail.mcp.cli.CliCommand;
 import org.springframework.boot.EnvironmentPostProcessor;
 import org.springframework.boot.SpringApplication;
 import org.springframework.core.Ordered;
@@ -17,6 +18,14 @@ public final class TransportSettings implements EnvironmentPostProcessor, Ordere
 
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
+        if (application.getAllSources().stream().anyMatch(source ->
+                source instanceof Class<?> type && CliCommand.class.isAssignableFrom(type))) {
+            environment.getPropertySources().addFirst(new MapPropertySource("mail-mcp-cli", Map.of(
+                    "spring.ai.mcp.server.enabled", false,
+                    "spring.main.web-application-type", "none",
+                    "logging.config", "classpath:logback-cli.xml")));
+            return;
+        }
         String transport = environment.getProperty("mail-mcp.transport", "stdio").strip().toLowerCase(Locale.ROOT);
         boolean http = switch (transport) {
             case "", "stdio" -> false;

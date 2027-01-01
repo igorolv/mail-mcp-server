@@ -9,8 +9,8 @@ the user-facing summary is `docs/security.md`, "Secret filter".
 
 `MAIL_MCP_REDACT_SECRETS=true` (Spring property `mail-mcp.redact-secrets`) enables
 `redaction/SecretRedactor` through `config/RedactionConfig`. Default false; restart the MCP
-server after changing it. There is no per-call override. `MailMcpProperties.fromEnvironment`
-also reads the flag; CLI commands do not apply output filtering.
+server after changing it. There is no per-call override. CLI commands use the same Spring settings
+and do not apply output filtering.
 
 Downloads, `.eml`, metadata, Markdown, attachments and the index always keep original content.
 No migration, reprocessing or reindexing is needed. Do not wire the redactor into writers,

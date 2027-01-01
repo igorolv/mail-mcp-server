@@ -4,6 +4,7 @@ import mail.mcp.config.JsonConfig;
 import mail.mcp.config.MailMcpProperties;
 import mail.mcp.convert.Pandoc;
 import mail.mcp.convert.PandocException;
+import mail.mcp.embedding.EmbeddingService;
 import mail.mcp.index.MailIndex;
 import mail.mcp.model.MessageMeta;
 import mail.mcp.model.MessageState;
@@ -40,9 +41,9 @@ class MailReprocessCommandTest {
     }
 
     private int run(Supplier<Pandoc> locator, String... args) {
-        return MailReprocessCommand.run(args, properties(),
-                new PrintStream(output, true, StandardCharsets.UTF_8), locator,
-                key -> "SYNTHETIC_TEST_CREDENTIAL");
+        return new MailReprocessCommand(CliFixtures.registry(properties()), CliFixtures.MAPPER,
+                locator, EmbeddingService.disabled()).run(args,
+                new PrintStream(output, true, StandardCharsets.UTF_8));
     }
 
     private int run() { return run(() -> new Pandoc("pandoc"), "test"); }

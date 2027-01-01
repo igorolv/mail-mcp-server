@@ -72,32 +72,19 @@ tasks.test {
     systemProperty("mail.mime.contentdisposition.strict", "false")
 }
 
-// Offline conversion of messages already on disk; never signs in.
-tasks.register<JavaExec>("mailReprocess") {
-    group = "application"
-    description = "Reprocesses one connection's local MIME files without network access"
-    classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set("mail.mcp.cli.MailReprocessCommand")
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    javaLauncher.set(javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) })
+// Use the same entry point as java -jar, including when --args replaces the task arguments.
+fun mailCommand(taskName: String, command: String, help: String) {
+    tasks.register<JavaExec>(taskName) {
+        group = "application"
+        description = help
+        classpath = sourceSets.main.get().runtimeClasspath
+        mainClass.set("mail.mcp.MailMcpServerApplication")
+        jvmArgs("--enable-native-access=ALL-UNNAMED")
+        javaLauncher.set(javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) })
+        doFirst { setArgs(listOf(command) + args.orEmpty()) }
+    }
 }
 
-// Offline rebuild of the derived search index.
-tasks.register<JavaExec>("mailReindex") {
-    group = "application"
-    description = "Rebuilds one connection's local search index without network access"
-    classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set("mail.mcp.cli.MailReindexCommand")
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    javaLauncher.set(javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) })
-}
-
-// Signs in to a real mailbox: run by the user only.
-tasks.register<JavaExec>("mailSync") {
-    group = "application"
-    description = "Synchronizes one mailbox into local storage (run by the user only)"
-    classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set("mail.mcp.cli.MailSyncCommand")
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    javaLauncher.set(javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) })
-}
+mailCommand("mailReprocess", "mail-reprocess", "Reprocesses one connection's local MIME files")
+mailCommand("mailReindex", "mail-reindex", "Rebuilds one connection's local search index")
+mailCommand("mailSync", "mail-sync", "Synchronizes one mailbox into local storage (run by the user only)")

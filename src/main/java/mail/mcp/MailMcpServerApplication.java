@@ -1,5 +1,6 @@
 package mail.mcp;
 
+import mail.mcp.cli.CliCommand;
 import mail.mcp.cli.GmailOAuthCommand;
 import mail.mcp.cli.MailSyncCommand;
 import mail.mcp.cli.MailReprocessCommand;
@@ -11,33 +12,38 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 
 import java.util.Arrays;
 
-/**
- * Spring Boot entry point of the stdio or HTTP MCP server.
- *
- * <p>The user-run {@code gmail-oauth}, {@code mail-sync}
- * and offline {@code mail-reprocess}, {@code mail-reindex}, {@code mail-analyze} modes dispatch
- * before Spring starts, so they never start either MCP transport.
- */
+/** One Spring application for the server and each user-run command. */
 @SpringBootApplication
 public class MailMcpServerApplication {
 
-    static void main(String[] args) {
+    public static void main(String[] args) {
         MimeReader.configureAngus();
-        if (args.length > 0 && GmailOAuthCommand.MODE.equals(args[0])) {
-            System.exit(GmailOAuthCommand.run(Arrays.copyOfRange(args, 1, args.length)));
+        Class<? extends CliCommand> command = args.length == 0 ? null : switch (args[0]) {
+            case MailSyncCommand.MODE -> MailSyncCommand.class;
+            case MailReindexCommand.MODE -> MailReindexCommand.class;
+            case MailReprocessCommand.MODE -> MailReprocessCommand.class;
+            case MailAnalyzeCommand.MODE -> MailAnalyzeCommand.class;
+            case GmailOAuthCommand.MODE -> GmailOAuthCommand.class;
+            default -> null;
+        };
+        if (command == null) {
+            SpringApplication.run(MailMcpServerApplication.class, args);
+        } else {
+            System.exit(runCommand(command, args));
         }
-        if (args.length > 0 && MailSyncCommand.MODE.equals(args[0])) {
-            System.exit(MailSyncCommand.run(Arrays.copyOfRange(args, 1, args.length)));
+    }
+
+    private static int runCommand(Class<? extends CliCommand> command, String[] args) {
+        var app = new SpringApplication(MailMcpServerApplication.class, command);
+        app.setHeadless(command != GmailOAuthCommand.class);
+        app.setLazyInitialization(true);
+        app.setLogStartupInfo(false);
+        // Keep arbitrary mail-analyze text and connection names out of Spring's option parser.
+        try (var context = app.run(args[0])) {
+            return context.getBean(command).run(Arrays.copyOfRange(args, 1, args.length), System.out);
+        } catch (RuntimeException e) {
+            System.out.println("RESULT: FAILED (check local configuration; details withheld)");
+            return 2;
         }
-        if (args.length > 0 && MailReprocessCommand.MODE.equals(args[0])) {
-            System.exit(MailReprocessCommand.run(Arrays.copyOfRange(args, 1, args.length)));
-        }
-        if (args.length > 0 && MailReindexCommand.MODE.equals(args[0])) {
-            System.exit(MailReindexCommand.run(Arrays.copyOfRange(args, 1, args.length)));
-        }
-        if (args.length > 0 && MailAnalyzeCommand.MODE.equals(args[0])) {
-            System.exit(MailAnalyzeCommand.run(Arrays.copyOfRange(args, 1, args.length)));
-        }
-        SpringApplication.run(MailMcpServerApplication.class, args);
     }
 }

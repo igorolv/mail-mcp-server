@@ -7,8 +7,8 @@ Jakarta Mail; no stream escapes the reader.
 
 ## Angus startup properties
 
-Call `MimeReader.configureAngus()` before any Jakarta Mail class is used. The application
-entry point and the standalone sync/reprocess/reindex entry points do this. Gradle sets the same
+Call `MimeReader.configureAngus()` before any Jakarta Mail class is used. The shared CLI and
+server entry point does this before starting Spring. Gradle sets the same
 properties on the test JVM. Angus reads the first two and `mail.mime.contentdisposition.strict`
 once at class initialization.
 

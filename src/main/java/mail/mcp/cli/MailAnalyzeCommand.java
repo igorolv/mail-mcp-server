@@ -11,17 +11,10 @@ import java.io.StringReader;
 import java.util.List;
 
 /** Offline analysis diagnostics; needs neither connections nor a local mail store. */
-public final class MailAnalyzeCommand {
+public final class MailAnalyzeCommand implements CliCommand {
     public static final String MODE = "mail-analyze";
-    private MailAnalyzeCommand() { }
 
-    public static void main(String[] args) { System.exit(run(args)); }
-
-    public static int run(String[] args) {
-        return run(args, System.out);
-    }
-
-    static int run(String[] args, PrintStream out) {
+    @Override public int run(String[] args, PrintStream out) {
         if (args.length == 0 || (args.length == 1 && List.of("--help", "-h").contains(args[0]))) {
             out.println("Usage: java -jar mail-mcp-server.jar mail-analyze <word>...");
             out.println("Offline; shows Russian analysis with Snowball.");

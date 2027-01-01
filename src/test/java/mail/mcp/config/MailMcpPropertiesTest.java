@@ -6,8 +6,9 @@ import mail.mcp.embedding.ModelUnavailableException;
 import mail.mcp.embedding.OnnxDevice;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,24 +20,20 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MailMcpPropertiesTest {
     @TempDir Path temp;
 
+    private MailMcpProperties bind(String key, String value) {
+        return new Binder(new MapConfigurationPropertySource(Map.of("mail-mcp." + key, value)))
+                .bind("mail-mcp", MailMcpProperties.class).get();
+    }
+
     @Test void redactionSetting() {
-        assertThat(MailMcpProperties.fromEnvironment(name -> null).redactSecrets()).isFalse();
         assertThat(new MailMcpProperties(null, null).redactSecrets()).isFalse();
-        assertThat(MailMcpProperties.fromEnvironment(name -> name.equals(MailMcpProperties.REDACT_SECRETS_ENV)
-                ? "true" : null).redactSecrets()).isTrue();
-        assertThat(MailMcpProperties.fromEnvironment(name -> name.equals(MailMcpProperties.REDACT_SECRETS_ENV)
-                ? "false" : null).redactSecrets()).isFalse();
-        assertThatThrownBy(() -> MailMcpProperties.fromEnvironment(name -> name.equals(MailMcpProperties.REDACT_SECRETS_ENV)
-                ? "invalid" : null)).isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("MAIL_MCP_REDACT_SECRETS must be true or false");
+        assertThat(bind("redact-secrets", "true").redactSecrets()).isTrue();
+        assertThat(bind("redact-secrets", "false").redactSecrets()).isFalse();
+        assertThatThrownBy(() -> bind("redact-secrets", "invalid"))
+                .isInstanceOf(org.springframework.boot.context.properties.bind.BindException.class);
     }
 
     @Test void vectorsEnabledByDefault() throws Exception {
-        var cli = MailMcpProperties.fromEnvironment(name -> null);
-        var springDefault = new MailMcpProperties(temp.toString(), null);
-        assertThat(cli.embeddingModel()).isEqualTo("user2-small");
-        assertThat(springDefault.embeddingModel()).isEqualTo("user2-small");
-        assertThat(cli.onnxDevice()).isEqualTo("auto").isEqualTo(springDefault.onnxDevice());
         try (var yaml = getClass().getClassLoader().getResourceAsStream("application.yml")) {
             assertThat(new String(yaml.readAllBytes(), StandardCharsets.UTF_8))
                     .contains("embedding-model: ${MAIL_MCP_EMBEDDING_MODEL:user2-small}")
@@ -53,9 +50,9 @@ class MailMcpPropertiesTest {
         assertThat(defaultService.spec().vectorVersion()).isEqualTo("user2-small-v1");
         assertThat(temp.resolve("models")).doesNotExist();
 
-        Map<String, String> valid = Map.of(MailMcpProperties.EMBEDDING_MODEL_ENV, "my_model-2.0",
-                MailMcpProperties.ONNX_DEVICE_ENV, "cuda:1");
-        var custom = MailMcpProperties.fromEnvironment(valid::get);
+        var custom = new Binder(new MapConfigurationPropertySource(Map.of(
+                "mail-mcp.embedding-model", "my_model-2.0", "mail-mcp.onnx-device", "cuda:1")))
+                .bind("mail-mcp", MailMcpProperties.class).get();
         assertThat(custom.embeddingModel()).isEqualTo("my_model-2.0");
         assertThat(custom.onnxDevice()).isEqualTo("cuda:1");
         try (var service = custom.embeddingService()) {
@@ -64,20 +61,17 @@ class MailMcpPropertiesTest {
             assertThat(service.device()).isEqualTo(new OnnxDevice(OnnxDevice.Mode.CUDA, 1));
         }
         for (String builtIn : new String[] {"user2-small", "e5-small", "custom_1"}) {
-            assertThat(MailMcpProperties.fromEnvironment(name -> name.equals(MailMcpProperties.EMBEDDING_MODEL_ENV)
-                    ? builtIn : null).embeddingModel()).isEqualTo(builtIn);
+            assertThat(bind("embedding-model", builtIn).embeddingModel()).isEqualTo(builtIn);
         }
         for (String invalid : new String[] {"", " ", "../model", "a/b", "a\\b", "..", ".", "bad id", "bad:id", "a..b", "-x"}) {
-            assertThatThrownBy(() -> MailMcpProperties.fromEnvironment(
-                    name -> name.equals(MailMcpProperties.EMBEDDING_MODEL_ENV) ? invalid : null))
+            assertThatThrownBy(() -> bind("embedding-model", invalid).embeddingService())
                     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("embedding model");
             assertThatThrownBy(() -> new EmbeddingService(temp, invalid, "cpu", new mail.mcp.embedding.ModelFiles(),
                     (dir, spec, device, nativeCache) -> { throw new AssertionError("must not load"); }))
                     .isInstanceOf(IllegalArgumentException.class);
         }
         for (String invalid : new String[] {"", " ", "gpu", "cuda:-1", "cuda:x", "cuda:1:2"}) {
-            assertThatThrownBy(() -> MailMcpProperties.fromEnvironment(
-                    name -> name.equals(MailMcpProperties.ONNX_DEVICE_ENV) ? invalid : null))
+            assertThatThrownBy(() -> bind("onnx-device", invalid).embeddingService())
                     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("ONNX device");
         }
 

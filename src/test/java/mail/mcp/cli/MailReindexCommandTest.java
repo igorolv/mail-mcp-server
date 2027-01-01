@@ -38,9 +38,9 @@ class MailReindexCommandTest {
         var failed = save(null);
         save("Subject: Forms\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nНесколько писем");
         assertThat(run()).isZero();
-        assertThat(MailReprocessCommand.run(new String[] {"test"}, properties(),
-                new PrintStream(output, true, StandardCharsets.UTF_8), () -> new Pandoc("unused"),
-                key -> "SYNTHETIC_TEST_CREDENTIAL")).isZero();
+        assertThat(new MailReprocessCommand(CliFixtures.registry(properties()), CliFixtures.MAPPER,
+                () -> new Pandoc("unused"), EmbeddingService.disabled()).run(new String[] {"test"},
+                new PrintStream(output, true, StandardCharsets.UTF_8))).isZero();
         try (var reader = MailIndexReader.open(temp.resolve("test")).orElseThrow()) {
             assertThat(reader.count("f1")).isEqualTo(2);
             assertThat(reader.search("писем", SearchField.BODY, null, 0, 20).total()).isOne();
@@ -61,9 +61,9 @@ class MailReindexCommandTest {
     }
 
     private int run(Supplier<Pandoc> locator, String... args) {
-        return MailReindexCommand.run(args, properties(),
-                new PrintStream(output, true, StandardCharsets.UTF_8), locator,
-                key -> "SYNTHETIC_TEST_CREDENTIAL");
+        return new MailReindexCommand(CliFixtures.registry(properties()), CliFixtures.MAPPER,
+                locator, EmbeddingService.disabled()).run(args,
+                new PrintStream(output, true, StandardCharsets.UTF_8));
     }
 
     private int run() { return run(() -> new Pandoc("unused"), "test"); }
@@ -196,9 +196,9 @@ class MailReindexCommandTest {
     }
 
     private int reindex(EmbeddingService embeddings, MailMcpProperties properties) {
-        return MailReindexCommand.run(new String[] {"test"}, properties,
-                new PrintStream(output, true, StandardCharsets.UTF_8), () -> new Pandoc("unused"),
-                key -> "SYNTHETIC_TEST_CREDENTIAL", embeddings);
+        return new MailReindexCommand(CliFixtures.registry(properties), CliFixtures.MAPPER,
+                () -> new Pandoc("unused"), embeddings).run(new String[] {"test"},
+                new PrintStream(output, true, StandardCharsets.UTF_8));
     }
 
     private Map<String, String> commitData() throws Exception {
@@ -254,19 +254,20 @@ class MailReindexCommandTest {
                 assertThat(documentCount()).isEqualTo(documents);
 
                 int beforeSync = output.size();
-                assertThat(MailSyncCommand.run(new String[] {"test"}, propertiesB,
-                        new PrintStream(output, true, StandardCharsets.UTF_8),
-                        d -> { throw new AssertionError("sync must refuse before source access"); },
-                        () -> new Pandoc("unused"), key -> "SYNTHETIC_TEST_CREDENTIAL", serviceB)).isNotZero();
+                var sync = new MailSyncCommand(CliFixtures.registry(propertiesB), CliFixtures.MAPPER,
+                        () -> new Pandoc("unused"), serviceB);
+                assertThat(sync.run(new String[] {"test"},
+                        new PrintStream(output, true, StandardCharsets.UTF_8))).isNotZero();
                 assertThat(output.toString(StandardCharsets.UTF_8).substring(beforeSync))
                         .contains("RESULT: FAILED").contains("mail-reindex");
                 assertThat(commitData()).containsEntry("vectorVersion", "model-a-v1");
                 assertThat(documentCount()).isEqualTo(documents);
 
                 int beforeReprocess = output.size();
-                assertThat(MailReprocessCommand.run(new String[] {"test"}, propertiesB,
-                        new PrintStream(output, true, StandardCharsets.UTF_8), () -> new Pandoc("unused"),
-                        key -> "SYNTHETIC_TEST_CREDENTIAL", serviceB)).isNotZero();
+                var reprocess = new MailReprocessCommand(CliFixtures.registry(propertiesB), CliFixtures.MAPPER,
+                        () -> new Pandoc("unused"), serviceB);
+                assertThat(reprocess.run(new String[] {"test"},
+                        new PrintStream(output, true, StandardCharsets.UTF_8))).isNotZero();
                 assertThat(output.toString(StandardCharsets.UTF_8).substring(beforeReprocess))
                         .contains("RESULT: FAILED").contains("mail-reindex");
                 assertThat(commitData()).containsEntry("vectorVersion", "model-a-v1");

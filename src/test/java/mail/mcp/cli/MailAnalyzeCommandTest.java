@@ -15,7 +15,7 @@ class MailAnalyzeCommandTest {
     private final ByteArrayOutputStream output = new ByteArrayOutputStream();
 
     private int run(String... words) {
-        return MailAnalyzeCommand.run(words, new PrintStream(output, true, StandardCharsets.UTF_8));
+        return new MailAnalyzeCommand().run(words, new PrintStream(output, true, StandardCharsets.UTF_8));
     }
 
     @Test void printsStemsAndStopWords() {

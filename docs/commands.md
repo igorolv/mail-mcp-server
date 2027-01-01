@@ -15,6 +15,11 @@ it is `build\libs\mail-mcp-server.jar`.
 
 ## Overview
 
+All commands use the same Spring Boot settings as the server, including external `application.yml`
+files and [environment variables](clients.md#environment-variables). Use the same working directory
+or specify the same external configuration location for both processes. Commands ignore the MCP
+transport setting, so they can run while the HTTP port is in use.
+
 | Command | Network | What it does |
 |---|---|---|
 | `mail-sync <connection>` | yes, one sign-in | Synchronizes one mailbox and prints a line per folder |

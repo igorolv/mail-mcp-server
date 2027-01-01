@@ -1,5 +1,6 @@
 package mail.mcp.config;
 
+import mail.mcp.cli.MailAnalyzeCommand;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.SpringApplication;
 import org.springframework.mock.env.MockEnvironment;
@@ -35,6 +36,16 @@ class TransportSettingsTest {
         env.setProperty("mail-mcp.transport", "http");
         env.setProperty("spring.ai.mcp.server.enabled", "false");
         apply(false);
+    }
+
+    @Test
+    void cliDisablesBothTransportsEvenWithExplicitServerSettings() {
+        env.setProperty("mail-mcp.transport", "http");
+        env.setProperty("spring.ai.mcp.server.enabled", "true");
+        env.setProperty("spring.main.web-application-type", "servlet");
+        new TransportSettings().postProcessEnvironment(env, new SpringApplication(MailAnalyzeCommand.class));
+        assertThat(env.getProperty("spring.ai.mcp.server.enabled", Boolean.class)).isFalse();
+        assertThat(env.getProperty("spring.main.web-application-type")).isEqualTo("none");
     }
 
     @Test

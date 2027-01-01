@@ -49,11 +49,12 @@ matches concurrent replies by ID and checks text against structured results. Its
 rejected sign-in makes `sync` return before opening a mail source.
 `McpHttpServerTest` uses the same fixtures over loopback HTTP with stdin closed.
 
-The non-server modes are `gmail-oauth`, `mail-sync`, `mail-reprocess`
-and `mail-reindex`, plus offline `mail-analyze`: `MailMcpServerApplication.main`
-dispatches to their commands before Spring starts, so neither MCP transport opens.
-The four mail/OAuth commands select `logback-cli.xml` (stderr only) through the `logback.configurationFile`
-system property. `mail-sync` runs synchronously and prints progress; MCP `sync` starts a daemon
+The jar and Gradle commands use `MailMcpServerApplication.main`. For a CLI invocation Spring
+registers the selected `CliCommand` alongside the same application class, with lazy bean creation.
+`TransportSettings` detects that command class, disables the MCP server and web listener, and
+selects `logback-cli.xml` (stderr only). Spring receives only the command name. The command gets
+the remaining arguments verbatim and returns an exit code. The context closes before exit.
+`mail-sync` runs synchronously and prints progress; MCP `sync` starts a daemon
 platform thread through `SyncService` and returns at once.
 `MailAnalyzeCommand` uses the shared Lucene analyzer without connections, an index,
 pandoc or network access. Indexing, search and highlighting use the same per-field analysis.
@@ -103,7 +104,7 @@ embedding/ ──► model/                           (local catalog, files, ONN
 model/   — shared disk and catalog records
 api/     — MCP wire records returned by tools
 config/  — Spring configuration, properties, MCP transport and HTTP checks
-cli/ ──► sync/, connections/, source/, store/, index/, embedding/  (user-run commands without Spring)
+cli/ ──► sync/, connections/, source/, store/, index/, embedding/  (Spring-managed commands)
 ```
 
 `config/` wires the shared `EmbeddingService` bean (`MailMcpProperties.embeddingService()`), which
@@ -129,7 +130,7 @@ is used by `SearchTools`, `SyncService` and the CLI commands; `embedding/` does 
 | `tools/` | Thin `@McpTool` adapters, Spring `@Service` beans. | `ConnectionTools` (`listConnections`), `SyncTools` (`sync`, `syncStatus`), `MailTools` (`listFolders`, `listMessages`, `getMessage`, `getAttachment`), `SearchTools` (`search`, `summarizeSenders`), `ThreadTools` (`getThread`), `ToolLogger`. |
 | `api/` | Stable MCP response records with `@Schema`. | Discovery, sync start/status, folder/message pages, body chunks, attachment references, `SearchResult`, `SearchHitInfo`, `GetThreadResult`, `ThreadMessageInfo` and `MessageCopyInfo`. Never expose `source/` or `model/` records or settings here. |
 | `sync/` | One synchronization run and local conversion. | `SyncRunner`, `SyncListener`, `SyncPhase`, `MessageProcessor`, `Processed`: report stages to the status file and a listener; reconcile by state/identity, discover all folders and metadata, reuse unique apparent moves before unmatched removals, download/convert in batches of 100, save all cursors after all changes commit. Caller owns the source and writer. `SyncService` owns background runs, `SyncStart` their immediate result; `SyncErrors` shares fixed CLI/status failure messages. |
-| `cli/` | User-run commands without Spring. | `GmailOAuthCommand`, `MailSyncCommand`, `MailReprocessCommand`, `MailReindexCommand`, `MailAnalyzeCommand`. The three writer commands check pandoc before the index or sign-in; analysis runs independently; source closes before the index. Reprocessing and reindexing are offline. |
+| `cli/` | User-run commands implementing `CliCommand`. | `GmailOAuthCommand`, `MailSyncCommand`, `MailReprocessCommand`, `MailReindexCommand`, `MailAnalyzeCommand`. The three writer commands check pandoc before the index or sign-in; analysis runs independently; source closes before the index. Reprocessing and reindexing use local mail only. |
 | `mime/` | Local MIME and container reading. | `MimeReader`, `ParsedMessage`: decoded headers, selected body and MIME attachment files. `Containers` coordinates breadth-first EML/ZIP/MSG/TNEF expansion; package-private `MsgReader`/`TnefReader` enumerate immediate children using POI. See `docs/mime-agent.md`. |
 | `convert/` | Body and attachment text. | `Pandoc`, `PandocException`: sandboxed process per conversion; `AttachmentText` dispatches formats. `MarkdownChunker` splits each converted source in memory. `PdfText`, `XlsxText`/`XlsText`, `PptxText`/`PptText` adapt sibling extraction methods; `DocText` uses HWPF `WordExtractor`. |
 | `redaction/` | Tool-output text only. | `SecretRedactor`: offline detectors and merged replacement; wired by `config/RedactionConfig`. Never called by storage, index writers, MIME parsing, conversion or synchronization. |

@@ -68,13 +68,7 @@ class McpStdioServerTest {
                 }}
                 """);
         prepareLocalData(dataDir.resolve("local"));
-        Path argFile = dir.resolve("java.args");
-        // An argument file keeps the long test classpath off the Windows command line.
-        Files.writeString(argFile, "-cp \"" + System.getProperty("java.class.path").replace("\\", "\\\\") + "\"\n");
-
-        ProcessBuilder builder = new ProcessBuilder(
-                ProcessHandle.current().info().command().orElse("java"),
-                "@" + argFile, MailMcpServerApplication.class.getName());
+        ProcessBuilder builder = applicationBuilder(dir);
         builder.environment().put("MAIL_MCP_DATA_DIR", dataDir.toString());
         builder.environment().put("MAIL_MCP_STDIO_TEST_PASSWORD", SECRET);
         builder.environment().put("MAIL_MCP_STDIO_TEST_USERNAME", "user@example.com");
@@ -84,6 +78,16 @@ class McpStdioServerTest {
         builder.environment().remove("MAIL_MCP_TRANSPORT");
         builder.environment().keySet().removeIf(key -> key.startsWith("MAIL_MCP_HTTP_"));
         return builder;
+    }
+
+    static ProcessBuilder applicationBuilder(Path dir) throws IOException {
+        Path argFile = dir.resolve("java.args");
+        // An argument file keeps the long test classpath off the Windows command line.
+        Files.writeString(argFile, "-cp \"" + System.getProperty("java.class.path").replace("\\", "\\\\") + "\"\n");
+
+        return new ProcessBuilder(
+                ProcessHandle.current().info().command().orElse("java"),
+                "@" + argFile, MailMcpServerApplication.class.getName());
     }
 
     private static void exerciseStdio(Process server, Path dataDir, boolean redact) throws Exception {

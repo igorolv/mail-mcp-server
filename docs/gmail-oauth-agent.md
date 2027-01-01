@@ -89,7 +89,8 @@ parameters, exact callback path, replay rejection and timeout.
 `ImapClientTest`: synthetic XOAUTH2 with/without SASL-IR, error challenge acknowledgement, no
 credential resend and no LOGIN fallback when the server lacks XOAUTH2.
 `ConnectionsLoaderTest`: passwordless/lazy OAuth configuration and Gmail-only validation.
-The built jar's `gmail-oauth --help` must dispatch before Spring/stdio starts.
+The built jar's `gmail-oauth --help` must work without opening a transport or reading connections.
+The shared Spring entry point allows AWT desktop access for this command so it can open the browser.
 
 ## Primary sources
 

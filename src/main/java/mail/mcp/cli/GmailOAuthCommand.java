@@ -1,39 +1,30 @@
 package mail.mcp.cli;
 
-import mail.mcp.config.JsonConfig;
-import mail.mcp.config.MailMcpProperties;
 import mail.mcp.connections.AuthKind;
-import mail.mcp.connections.ConnectionsLoader;
+import mail.mcp.connections.ConnectionRegistry;
+import mail.mcp.source.oauth.OAuthException;
 import mail.mcp.source.oauth.google.GoogleOAuthFlow;
 import mail.mcp.source.oauth.google.GoogleTokenHttpClient;
-import mail.mcp.source.oauth.OAuthException;
+import org.springframework.beans.factory.ObjectFactory;
 
 import java.awt.Desktop;
 import java.io.PrintStream;
 import java.net.URI;
 
 /** User-run only: authorize Google Desktop OAuth, then save a refresh token outside the repository. */
-public final class GmailOAuthCommand {
+public record GmailOAuthCommand(ObjectFactory<ConnectionRegistry> registry) implements CliCommand {
     public static final String MODE = "gmail-oauth";
-    private GmailOAuthCommand() { }
 
-    public static void main(String[] args) { System.exit(run(args)); }
-
-    public static int run(String[] args) {
-        if (System.getProperty("logback.configurationFile") == null) {
-            System.setProperty("logback.configurationFile", "logback-cli.xml");
-        }
-        PrintStream out = System.out;
+    @Override public int run(String[] args, PrintStream out) {
         if (args.length != 1 || args[0].equals("--help") || args[0].equals("-h")) {
             out.println("Usage: java -jar mail-mcp-server.jar gmail-oauth <connection>");
             out.println("User-run only. Requires a Google Desktop client JSON and auth: oauth2.");
             return args.length == 1 ? 0 : 2;
         }
         try {
-            var properties = MailMcpProperties.fromEnvironment(System::getenv);
-            var definitions = ConnectionsLoader.load(properties, new JsonConfig().mailMcpObjectMapper(), System::getenv);
-            var selected = definitions.stream().filter(d -> d.name().equals(args[0])).findFirst().orElse(null);
-            if (selected == null || !selected.usable() || selected.auth() != AuthKind.OAUTH2) {
+            var selected = CliCommand.select(registry, args[0], out);
+            if (selected == null) { return 2; }
+            if (selected.auth() != AuthKind.OAUTH2) {
                 out.println("RESULT: FAILED (choose a valid Gmail connection with auth: oauth2 and oauthClientFile)");
                 return 2;
             }
