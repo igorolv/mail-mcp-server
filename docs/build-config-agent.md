@@ -86,7 +86,15 @@ files on first indexing under `<data-dir>/models/user2-small/`. A manual model r
 optional `cpuBatchSize` default 1 and `cudaBatchSize` default 4), `model.onnx` (with any external
 weight files) and `tokenizer.json`, and never downloads. Downloads and first loads are SHA-256
 verified; indexing takes a file lock and replaces a corrupt built-in file only after verifying a
-fresh download. CPU inference uses the RT-14 thread limit
+fresh download.
+
+Before publishing a loaded session, `EmbeddingService` checks the output dimension against
+Lucene's `KnnVectorsFormat.DEFAULT_MAX_DIMENSIONS`. Only a dynamic output shape needs one
+synthetic probe at load time. Native linkage failures follow the model-unavailable path.
+Shutdown marks the service closed and waits for the current batch under the inference lock.
+Waiting batches check that flag after acquiring the lock.
+
+CPU inference uses the RT-14 thread limit
 `Math.max(1, Math.min(4, availableProcessors / 2))` and `interOpNumThreads = 1`.
 `onnxruntime_gpu:1.20.0` bundles Windows and Linux x64 natives only; CUDA is optional and needs an
 NVIDIA-capable platform. Unit tests use fake backends and loopback downloads; the real-model test

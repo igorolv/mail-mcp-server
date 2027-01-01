@@ -538,28 +538,19 @@ class SearchToolsTest {
 
     @Test void fallsBackOnlyForImplicitHybrid() throws Exception {
         var mapper = new JsonConfig().mailMcpObjectMapper();
-        for (String kind : List.of("lexical-index", "version-mismatch", "missing-files")) {
+        for (String kind : List.of("lexical-index", "version-mismatch", "missing-files", "native-error")) {
             Path connection = dir.resolve(kind);
             Path modelData = connection.resolve("model-data");
             var backend = fixedQueryBackend(4, new float[] {1, 0, 0, 0});
-            EmbeddingService embeddings;
-            if (kind.equals("version-mismatch")) {
-                TestEmbeddings.install(modelData, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 1);
-                backend.dimension = 4;
-                embeddings = TestEmbeddings.create(TestEmbeddings.properties(modelData, TestEmbeddings.MODEL_ID),
-                        (d, spec, device, nativeCache) -> backend);
-            } else if (kind.equals("missing-files")) {
-                TestEmbeddings.install(modelData, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 1);
+            TestEmbeddings.install(modelData, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 1);
+            if (kind.equals("missing-files")) {
                 Files.delete(modelData.resolve("models").resolve(TestEmbeddings.MODEL_ID).resolve("model.onnx"));
-                backend.dimension = 4;
-                embeddings = TestEmbeddings.create(TestEmbeddings.properties(modelData, TestEmbeddings.MODEL_ID),
-                        (d, spec, device, nativeCache) -> backend);
-            } else {
-                TestEmbeddings.install(modelData, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 1);
-                backend.dimension = 4;
-                embeddings = TestEmbeddings.create(TestEmbeddings.properties(modelData, TestEmbeddings.MODEL_ID),
-                        (d, spec, device, nativeCache) -> backend);
             }
+            var embeddings = TestEmbeddings.create(TestEmbeddings.properties(modelData, TestEmbeddings.MODEL_ID),
+                    (d, spec, device, nativeCache) -> {
+                        if (kind.equals("native-error")) { throw new UnsatisfiedLinkError("missing native runtime"); }
+                        return backend;
+                    });
             String version = kind.equals("lexical-index") ? null
                     : kind.equals("version-mismatch") ? "old-v1" : "test-v1";
             var localStore = new MessageStore(connection, mapper);
@@ -594,6 +585,8 @@ class SearchToolsTest {
                 assertThat(explicitHybrid).isInstanceOf(IllegalArgumentException.class);
                 if (kind.equals("missing-files")) {
                     assertThat(explicitHybrid.getMessage()).contains("model.onnx");
+                } else if (kind.equals("native-error")) {
+                    assertThat(explicitHybrid.getMessage()).contains("missing native runtime");
                 } else {
                     assertThat(explicitHybrid.getMessage()).contains("mail-reindex");
                 }

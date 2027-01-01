@@ -127,6 +127,35 @@ class LocalEmbeddingTest {
         assertThat(recovered.closes.get()).isEqualTo(1);
     }
 
+    @Test void shutdownWaitsForActiveInference() throws Exception {
+        TestEmbeddings.install(temp);
+        var backend = new TestEmbeddings.FakeBackend();
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        backend.responder = texts -> {
+            started.countDown();
+            try { release.await(10, TimeUnit.SECONDS); }
+            catch (InterruptedException e) { throw new IOException(e); }
+            return TestEmbeddings.batch(texts, 4, text -> false);
+        };
+        try (var service = TestEmbeddings.create(TestEmbeddings.properties(temp, TestEmbeddings.MODEL_ID),
+                (dir, spec, device, cache) -> backend);
+             var pool = Executors.newFixedThreadPool(2)) {
+            var query = pool.submit(() -> service.queryVector("first"));
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            var closing = pool.submit(service::close);
+            try {
+                assertThatThrownBy(() -> closing.get(200, TimeUnit.MILLISECONDS))
+                        .isInstanceOf(java.util.concurrent.TimeoutException.class);
+                assertThat(backend.closes.get()).isZero();
+            } finally { release.countDown(); }
+            assertThat(query.get(5, TimeUnit.SECONDS)).hasSize(4);
+            closing.get(5, TimeUnit.SECONDS);
+            assertThat(backend.closes.get()).isOne();
+            assertThatThrownBy(() -> service.queryVector("after")).isInstanceOf(ModelUnavailableException.class);
+        }
+    }
+
     @Test void serializesInferencePerBatch() throws Exception {
         Path data = temp.resolve("serialize");
         TestEmbeddings.install(data, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 1);
@@ -220,7 +249,7 @@ class LocalEmbeddingTest {
         calls.clear();
         OnnxEmbeddingModel.SessionOpener<String> cudaFails = (cuda, id) -> {
             calls.add((cuda ? "cuda:" : "cpu:") + id);
-            if (cuda) { throw new IOException("synthetic CUDA init failure"); }
+            if (cuda) { throw new UnsatisfiedLinkError("synthetic CUDA init failure"); }
             return "cpu-session";
         };
         assertThat(OnnxEmbeddingModel.openSession(OnnxDevice.AUTO, true, cudaFails))

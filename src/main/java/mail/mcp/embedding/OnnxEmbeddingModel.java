@@ -112,7 +112,7 @@ public final class OnnxEmbeddingModel implements EmbeddingBackend {
             log.info("Loaded ONNX model '{}' on {} (batch={})", spec.id(),
                     opened.cuda() ? "CUDA:" + device.deviceId() : "CPU", batchSize(spec, opened.cuda()));
             return new OnnxEmbeddingModel(environment, session, tokenizer, output, opened.cuda(), cls, dimension);
-        } catch (Exception e) {
+        } catch (Exception | LinkageError e) {
             if (tokenizer != null) { tokenizer.close(); }
             if (session != null) {
                 try {
@@ -137,7 +137,7 @@ public final class OnnxEmbeddingModel implements EmbeddingBackend {
                 }
                 try {
                     yield new OpenedSession<>(opener.open(true, device.deviceId()), true);
-                } catch (Exception e) {
+                } catch (Exception | LinkageError e) {
                     if (e instanceof InterruptedException) { Thread.currentThread().interrupt(); }
                     throw new IOException("CUDA device " + device.deviceId() + " failed to initialize: "
                             + e.getMessage(), e);
@@ -147,7 +147,7 @@ public final class OnnxEmbeddingModel implements EmbeddingBackend {
                 if (cudaAvailable) {
                     try {
                         yield new OpenedSession<>(opener.open(true, 0), true);
-                    } catch (Exception e) {
+                    } catch (Exception | LinkageError e) {
                         if (e instanceof InterruptedException) { Thread.currentThread().interrupt(); }
                         log.warn("CUDA initialization failed ({}); falling back to CPU", e.getMessage());
                     }
@@ -160,7 +160,7 @@ public final class OnnxEmbeddingModel implements EmbeddingBackend {
     private static <S> S openCpu(SessionOpener<S> opener) throws IOException {
         try {
             return opener.open(false, 0);
-        } catch (Exception e) {
+        } catch (Exception | LinkageError e) {
             if (e instanceof InterruptedException) { Thread.currentThread().interrupt(); }
             throw new IOException("CPU session failed to initialize: " + e.getMessage(), e);
         }

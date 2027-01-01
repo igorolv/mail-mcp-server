@@ -295,6 +295,9 @@ same inference fields as a manual `model.json`. For a manual model, set a unique
 and a positive integer `maxTokens`. Only the packaged descriptor supplies trusted download
 metadata. A manual descriptor cannot enable downloads.
 
+The default Lucene codec accepts vectors of up to 1,024 dimensions. This limit is independent of
+`maxTokens`. If a model exceeds it, `mail-reindex` stops before replacing the existing index.
+
 ## Tips for every client
 
 - **Use absolute paths.** The client picks the working directory, so a relative jar path breaks.

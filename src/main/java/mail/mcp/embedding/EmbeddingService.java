@@ -3,6 +3,7 @@ package mail.mcp.embedding;
 import mail.mcp.model.AttachmentInfo;
 import mail.mcp.model.MailChunk;
 import mail.mcp.model.MailMessage;
+import org.apache.lucene.codecs.KnnVectorsFormat;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -111,7 +112,16 @@ public final class EmbeddingService implements AutoCloseable {
         try {
             backend = loader.load(dir, spec, device, dataDir.resolve("cache").resolve("djl"));
             if (backend == null) { throw new IOException("Model loader returned no model"); }
-            Loaded created = new Loaded(spec, backend, backend.dimension(), backend.cuda());
+            int dimension = backend.dimension();
+            if (dimension == 0) {
+                // Dynamic ONNX shape: resolve it before a rebuild can replace the existing index.
+                dimension = validateBatch(backend.embed(List.of(queryInput(spec, "test"))), 1, 0);
+            }
+            int max = KnnVectorsFormat.DEFAULT_MAX_DIMENSIONS;
+            if (dimension > max) {
+                throw new IOException("Embedding dimension " + dimension + " exceeds the Lucene limit of " + max);
+            }
+            Loaded created = new Loaded(spec, backend, dimension, backend.cuda());
             loaded = created;
             log.info("Embedding model '{}' loaded in {} ms on {} (batch={})", spec.id(),
                     (System.nanoTime() - start) / 1_000_000, backend.cuda() ? "CUDA" : "CPU",
@@ -120,7 +130,7 @@ public final class EmbeddingService implements AutoCloseable {
         } catch (ModelUnavailableException e) {
             closeBackend(backend);
             throw e;
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | LinkageError e) {
             closeBackend(backend);
             throw new ModelUnavailableException("Cannot load embedding model '" + spec.id() + "' from " + dir
                     + ": " + e.getMessage(), e);
@@ -131,7 +141,7 @@ public final class EmbeddingService implements AutoCloseable {
         if (backend == null) { return; }
         try {
             backend.close();
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException | LinkageError ignored) {
             // the load already failed
         }
     }
@@ -144,17 +154,19 @@ public final class EmbeddingService implements AutoCloseable {
         Loaded current = load();
         String input = queryInput(current.spec(), query);
         EmbeddingBackend.Batch batch = inferBatch(current, List.of(input), true);
-        int dimension = validateBatch(batch, 1, current.dimension());
-        if (current.dimension() > 0 && dimension != current.dimension()) {
-            throw new ModelUnavailableException("Embedding model returned a different vector dimension");
-        }
+        validateBatch(batch, 1, current.dimension());
         return batch.vectors()[0];
     }
 
     private EmbeddingBackend.Batch inferBatch(Loaded current, List<String> texts, boolean query) {
         inferenceLock.lock();
         try {
+            if (closed) { throw new ModelUnavailableException("Embedding model service is closed"); }
             return current.backend().embed(texts);
+        } catch (ModelUnavailableException e) {
+            throw e;
+        } catch (LinkageError e) {
+            throw new ModelUnavailableException("Native embedding runtime unavailable: " + e.getClass().getSimpleName(), e);
         } catch (IOException | RuntimeException e) {
             if (query) {
                 throw new ModelUnavailableException("Embedding query failed: " + e.getClass().getSimpleName(), e);
@@ -252,16 +264,11 @@ public final class EmbeddingService implements AutoCloseable {
             int batchSize = OnnxEmbeddingModel.batchSize(spec, current.cuda());
             float[][] vectors = new float[chunks.size()][];
             boolean[] cut = new boolean[chunks.size()];
-            int dimension = current.dimension();
             for (int from = 0; from < inputs.size(); from += batchSize) {
                 int to = Math.min(inputs.size(), from + batchSize);
                 List<String> batchInputs = inputs.subList(from, to);
                 EmbeddingBackend.Batch batch = service.inferBatch(current, batchInputs, false);
-                int batchDimension = service.validateBatch(batch, batchInputs.size(), dimension);
-                if (dimension == 0) { dimension = batchDimension; }
-                else if (batchDimension != dimension) {
-                    throw new EmbeddingFailureException("Model returned a malformed embedding dimension");
-                }
+                service.validateBatch(batch, batchInputs.size(), current.dimension());
                 for (int j = 0; j < batchInputs.size(); j++) {
                     vectors[from + j] = batch.vectors()[j];
                     cut[from + j] = batch.truncated()[j];
@@ -290,12 +297,14 @@ public final class EmbeddingService implements AutoCloseable {
             closed = true;
             Loaded current = loaded;
             loaded = null;
-            if (current != null) {
-                try {
-                    current.backend().close();
-                } catch (RuntimeException e) {
-                    log.warn("Cannot close embedding model: {}", e.getClass().getSimpleName());
-                }
+            if (current == null) { return; }
+            inferenceLock.lock();
+            try {
+                current.backend().close();
+            } catch (RuntimeException | LinkageError e) {
+                log.warn("Cannot close embedding model: {}", e.getClass().getSimpleName());
+            } finally {
+                inferenceLock.unlock();
             }
         }
     }

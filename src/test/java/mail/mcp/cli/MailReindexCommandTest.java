@@ -315,6 +315,31 @@ class MailReindexCommandTest {
         }
     }
 
+    @Test void oversizedVectorsLeaveTheExistingIndexIntact() throws Exception {
+        configuration();
+        var original = save("Subject: First\r\n\r\nAlpha body");
+        try (var index = MailIndex.openWriter(temp.resolve("test"))) {
+            index.put(original, null, java.util.List.of());
+            index.commit();
+        }
+        TestEmbeddings.install(temp);
+        var properties = modelProperties(TestEmbeddings.MODEL_ID, "cpu");
+        for (int declared : new int[] {1536, 0}) {
+            output.reset();
+            var backend = new TestEmbeddings.FakeBackend();
+            backend.dimension = declared;
+            backend.responder = texts -> TestEmbeddings.batch(texts, 1536, text -> false);
+            try (var service = properties.embeddingService((dir, spec, device, cache) -> backend)) {
+                assertThat(reindex(service, properties)).isOne();
+                assertThat(backend.closes.get()).isOne();
+            }
+            assertThat(backend.calls.get()).isEqualTo(declared == 0 ? 1 : 0);
+            assertThat(output()).contains("1536", "Lucene", "1024");
+            assertThat(commitData()).doesNotContainKey("vectorVersion");
+            assertThat(documentCount()).isOne();
+        }
+    }
+
     @Test void stopsOnceWhenModelCannotLoad() throws Exception {
         configuration();
         var first = save("Subject: First\r\n\r\nAlpha body");
