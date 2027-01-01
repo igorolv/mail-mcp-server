@@ -305,6 +305,9 @@ The default Lucene codec accepts vectors of up to 1,024 dimensions. This limit i
   backslashes.
 - **Java 25.** If `java` on the `PATH` is older, put the full path of a JDK 25 `java` binary in
   `command`.
+- **Optional Lucene SIMD acceleration.** Pass `--add-modules`, `jdk.incubator.vector` before `-jar`
+  to enable Java's Vector API for faster Lucene HNSW vector search and remove the Lucene startup
+  warning (this does not change ONNX Runtime embedding speed, which already uses native SIMD).
 - **Pandoc** must be on the client's `PATH` or set via `conversion.pandoc-executable`.
   After installing pandoc, restart the client so that it sees the new `PATH`.
 - **Restart after editing `connections.json`**: the server reads it once at startup.
