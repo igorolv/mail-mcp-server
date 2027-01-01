@@ -3,6 +3,8 @@ package mail.mcp.cli;
 import mail.mcp.config.MailMcpProperties;
 import mail.mcp.connections.MailConnection;
 import mail.mcp.connections.MailConnectionFactory;
+import mail.mcp.embedding.EmbeddingService;
+import mail.mcp.embedding.TestEmbeddings;
 import mail.mcp.index.MailIndex;
 import mail.mcp.source.ews.EwsAuthenticationException;
 import mail.mcp.source.ews.EwsException;
@@ -33,8 +35,12 @@ class MailSyncCommandTest {
     private final ByteArrayOutputStream output = new ByteArrayOutputStream();
     private final MailConnectionFactory neverConnect = d -> { throw new AssertionError("Must not connect"); };
 
+    private MailMcpProperties properties() {
+        return new MailMcpProperties(temp.toString(), null, false, "none", "cpu");
+    }
+
     private int run(MailConnectionFactory factory, String... args) {
-        return MailSyncCommand.run(args, new MailMcpProperties(temp.toString(), null),
+        return MailSyncCommand.run(args, properties(),
                 new PrintStream(output, true, StandardCharsets.UTF_8), factory, () -> new mail.mcp.convert.Pandoc("pandoc"),
                 key -> "SYNTHETIC_TEST_CREDENTIAL");
     }
@@ -118,7 +124,7 @@ class MailSyncCommandTest {
 
     @Test void missingPandocStopsBeforeSignIn() throws Exception {
         imapConnection();
-        assertThat(MailSyncCommand.run(new String[]{"test"}, new MailMcpProperties(temp.toString(), null),
+        assertThat(MailSyncCommand.run(new String[]{"test"}, properties(),
                 new PrintStream(output, true, StandardCharsets.UTF_8), neverConnect,
                 () -> { throw new mail.mcp.convert.PandocException("pandoc not found on PATH"); },
                 key -> "SYNTHETIC_TEST_CREDENTIAL")).isEqualTo(2);
@@ -187,6 +193,35 @@ class MailSyncCommandTest {
         assertThat(run(neverConnect, "test")).isEqualTo(2);
         assertThat(output()).contains("RESULT: FAILED (invalid connections configuration; check the file locally)")
                 .doesNotContain("SYNTHETIC_PRIVATE_VALUE");
+    }
+
+    @Test void preparesSelectedModelBeforeOpeningSource() throws Exception {
+        Files.writeString(temp.resolve("connections.json"), """
+                {"connections":{"test":{"type":"imap","host":"imap.example.com",
+                "username":"user@example.com","password":"${TEST_CREDENTIAL}"}}}
+                """);
+        TestEmbeddings.install(temp, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 4);
+        var backend = new TestEmbeddings.FakeBackend();
+        backend.dimension = 4;
+        var loads = new java.util.concurrent.atomic.AtomicInteger();
+        var properties = new MailMcpProperties(temp.toString(), null, false, TestEmbeddings.MODEL_ID, "cpu");
+        try (var embeddings = properties.embeddingService((dir, spec, device, nativeCache) -> {
+            loads.incrementAndGet();
+            return backend;
+        })) {
+            var source = new FakeMailSource();
+            source.putFolder("inbox", "INBOX", "7");
+            MailConnectionFactory factory = d -> {
+                assertThat(loads.get()).as("model prepared before opening the source").isEqualTo(1);
+                return new MailConnection(d, () -> source);
+            };
+            assertThat(MailSyncCommand.run(new String[] {"test"}, properties,
+                    new PrintStream(output, true, StandardCharsets.UTF_8), factory,
+                    () -> new mail.mcp.convert.Pandoc("unused"), key -> "SYNTHETIC_TEST_CREDENTIAL",
+                    embeddings)).isZero();
+            assertThat(loads.get()).isEqualTo(1);
+            assertThat(output()).contains("  Embedded 0 chunks (0 truncated)");
+        }
     }
 
     @Test void failuresUseFixedMessagesAndExitCodes() throws Exception {

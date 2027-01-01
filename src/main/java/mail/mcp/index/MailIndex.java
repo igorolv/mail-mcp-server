@@ -7,6 +7,7 @@ import mail.mcp.model.MessageMeta;
 import mail.mcp.store.MessageStore;
 import org.apache.lucene.document.Document;
 import org.apache.lucene.document.Field;
+import org.apache.lucene.document.KnnFloatVectorField;
 import org.apache.lucene.document.LongPoint;
 import org.apache.lucene.document.NumericDocValuesField;
 import org.apache.lucene.document.SortedDocValuesField;
@@ -17,6 +18,7 @@ import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.index.Term;
+import org.apache.lucene.index.VectorSimilarityFunction;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.PrefixQuery;
 import org.apache.lucene.search.TermQuery;
@@ -34,6 +36,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.IntConsumer;
 import java.util.stream.Collectors;
@@ -41,8 +44,15 @@ import java.util.stream.Collectors;
 /** Derived catalog for one connection, owned by the process holding Lucene's write lock. */
 public final class MailIndex implements AutoCloseable {
     public static final String SCHEMA = "6";
+    public static final String VECTOR_FIELD = "vector";
+    public static final String VECTOR_VERSION = "vectorVersion";
     static final TermQuery MESSAGES = new TermQuery(new Term("type", "MESSAGE"));
     private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    /** The committed vector version (or its absence) does not match the selected configuration. */
+    public static final class VectorVersionMismatchException extends IllegalStateException {
+        VectorVersionMismatchException(String message) { super(message); }
+    }
 
     public record Catalog(MailMessage message, Map<String, Integer> counts) {
         public int count(String file) { return counts.getOrDefault(file == null ? "" : file, 0); }
@@ -54,33 +64,70 @@ public final class MailIndex implements AutoCloseable {
 
     private final FSDirectory directory;
     private final IndexWriter writer;
+    private final String vectorVersion;
 
-    private MailIndex(FSDirectory directory, IndexWriter writer) {
+    private MailIndex(FSDirectory directory, IndexWriter writer, String vectorVersion) {
         this.directory = directory;
         this.writer = writer;
+        this.vectorVersion = vectorVersion;
+    }
+
+    /**
+     * Checks an existing current index's vector version without creating or locking anything.
+     * A lexical configuration passes null; an existing index's mismatch throws.
+     */
+    public static void requireVectorVersion(Path connectionDir, String expectedVectorVersion) {
+        Path path = connectionDir.resolve("index");
+        if (!Files.isDirectory(path)) { return; }
+        try (FSDirectory directory = FSDirectory.open(path)) {
+            if (!DirectoryReader.indexExists(directory)) { return; }
+            try (var reader = DirectoryReader.open(directory)) {
+                Map<String, String> data = reader.getIndexCommit().getUserData();
+                if (current(data)) {
+                    String stored = data.get(VECTOR_VERSION);
+                    if (!Objects.equals(stored, expectedVectorVersion)) {
+                        throw new VectorVersionMismatchException(mismatch(stored, expectedVectorVersion));
+                    }
+                }
+            }
+        } catch (IOException e) { throw new UncheckedIOException(e); }
     }
 
     public static MailIndex openWriter(Path connectionDir) {
-        return openWriter(connectionDir, false);
+        return openWriter(connectionDir, false, null);
     }
 
     public static MailIndex openWriter(Path connectionDir, boolean recreate) {
+        return openWriter(connectionDir, recreate, null);
+    }
+
+    /**
+     * Opens the writer, requiring an existing current index to carry exactly {@code expectedVectorVersion}
+     * (absent for a lexical configuration). A vector version mismatch is never rebuilt automatically.
+     */
+    public static MailIndex openWriter(Path connectionDir, boolean recreate, String expectedVectorVersion) {
         try {
             Path path = Files.createDirectories(connectionDir.resolve("index"));
             FSDirectory directory = FSDirectory.open(path);
             try {
                 boolean current = false;
+                String storedVectorVersion = null;
                 if (DirectoryReader.indexExists(directory)) {
                     try (var reader = DirectoryReader.open(directory)) {
-                        current = current(reader.getIndexCommit().getUserData());
+                        Map<String, String> data = reader.getIndexCommit().getUserData();
+                        current = current(data);
+                        storedVectorVersion = data.get(VECTOR_VERSION);
                     }
+                }
+                if (current && !recreate && !Objects.equals(storedVectorVersion, expectedVectorVersion)) {
+                    throw new VectorVersionMismatchException(mismatch(storedVectorVersion, expectedVectorVersion));
                 }
                 var analyzer = MailAnalyzers.analyzer();
                 var config = new IndexWriterConfig(analyzer);
                 if (recreate || !current) { config.setOpenMode(IndexWriterConfig.OpenMode.CREATE); }
                 var writer = new IndexWriter(directory, config);
-                var index = new MailIndex(directory, writer);
-                writer.setLiveCommitData(commitData().entrySet());
+                var index = new MailIndex(directory, writer, expectedVectorVersion);
+                writer.setLiveCommitData(commitData(expectedVectorVersion).entrySet());
                 return index;
             } catch (IOException | RuntimeException e) {
                 try { directory.close(); }
@@ -106,13 +153,22 @@ public final class MailIndex implements AutoCloseable {
     }
 
     public void put(MessageMeta meta, MailMessage message, List<MailChunk> chunks) {
+        put(meta, message, chunks, null);
+    }
+
+    /** @param vectors one vector per chunk in order, or null to publish all chunks without vectors */
+    public void put(MessageMeta meta, MailMessage message, List<MailChunk> chunks, List<float[]> vectors) {
+        if (vectors != null && vectors.size() != chunks.size()) {
+            throw new IllegalArgumentException("One vector per chunk is required");
+        }
         var counts = new HashMap<String, Integer>();
         var documents = new ArrayList<Document>();
         var order = new HashMap<String, Integer>();
         if (message != null) {
             for (var attachment : message.attachments()) { order.put(attachment.file(), order.size()); }
         }
-        for (var chunk : chunks) {
+        for (int chunkIndex = 0; chunkIndex < chunks.size(); chunkIndex++) {
+            var chunk = chunks.get(chunkIndex);
             counts.merge(chunk.file() == null ? "" : chunk.file(), 1, Integer::sum);
             var doc = new Document();
             doc.add(new StringField("type", "CHUNK", Field.Store.NO));
@@ -148,6 +204,14 @@ public final class MailIndex implements AutoCloseable {
                 doc.add(new StoredField("position", position));
                 unstoredText(doc, "attachmentName", name);
                 unstoredText(doc, "attachmentFile", name);
+            }
+            if (vectors != null && vectors.get(chunkIndex) != null) {
+                float[] vector = vectors.get(chunkIndex);
+                if (vector.length == 0) { throw new IllegalArgumentException("Empty vector"); }
+                for (float value : vector) {
+                    if (!Float.isFinite(value)) { throw new IllegalArgumentException("Non-finite vector"); }
+                }
+                doc.add(new KnnFloatVectorField(VECTOR_FIELD, vector, VectorSimilarityFunction.COSINE));
             }
             documents.add(doc);
         }
@@ -253,7 +317,7 @@ public final class MailIndex implements AutoCloseable {
 
     public void commit() {
         try {
-            writer.setLiveCommitData(commitData().entrySet());
+            writer.setLiveCommitData(commitData(vectorVersion).entrySet());
             writer.commit();
         }
         catch (IOException e) { throw new UncheckedIOException(e); }
@@ -264,7 +328,18 @@ public final class MailIndex implements AutoCloseable {
         return SCHEMA.equals(data.get("schema")) && !data.containsKey("wordForms");
     }
 
-    private static Map<String, String> commitData() { return Map.of("schema", SCHEMA); }
+    private static Map<String, String> commitData(String vectorVersion) {
+        return vectorVersion == null ? Map.of("schema", SCHEMA)
+                : Map.of("schema", SCHEMA, VECTOR_VERSION, vectorVersion);
+    }
+
+    private static String mismatch(String stored, String expected) {
+        String actual = stored == null ? "without vectors" : "with vector version '" + stored + "'";
+        String wanted = expected == null ? "lexical search without vectors"
+                : "vector version '" + expected + "'";
+        return "The index was built " + actual + " but this configuration expects " + wanted
+                + "; run 'mail-reindex <connection>' in a terminal to rebuild it";
+    }
 
     public Set<String> keys() {
         try (var reader = DirectoryReader.open(writer)) {

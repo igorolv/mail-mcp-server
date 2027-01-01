@@ -26,6 +26,21 @@ upstream license files remain authoritative.
 | Angus Activation | Same project family as Angus Mail; see its upstream license files |
 | Jakarta Annotations API | Eclipse Public License 2.0 or GPL 2 with Classpath Exception |
 | Jakarta Activation API | Eclipse Distribution License 1.0 |
+| ONNX Runtime | MIT License |
+| Deep Java Library (DJL) Hugging Face tokenizers | Apache License 2.0 |
+
+## Model Weights
+
+The optional default local embedding model is not bundled in this repository or jar. When vectors
+are enabled, the server downloads the pinned ONNX export and tokenizer on first indexing into the
+local data directory:
+
+- `deepvk/USER2-small` (upstream model; Apache License 2.0)
+- `Pood666/USER2-small` (pinned ONNX export at commit `d89a03d851150c462f6db888b81d3b8d9aa0e7f3`;
+  Apache License 2.0)
+
+Manually installed local ONNX models keep their own upstream licenses; see the model's files and
+`model.json`.
 
 ## External Programs
 

@@ -30,6 +30,8 @@ dependencies {
     implementation(libs.pdfbox)
     implementation(libs.poi.ooxml)
     implementation(libs.poi.scratchpad)
+    implementation(libs.onnxruntime)
+    implementation(libs.djl.tokenizers)
 
     testImplementation(libs.spring.boot.starter.test)
 }
@@ -76,6 +78,7 @@ tasks.register<JavaExec>("mailReprocess") {
     description = "Reprocesses one connection's local MIME files without network access"
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass.set("mail.mcp.cli.MailReprocessCommand")
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
     javaLauncher.set(javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) })
 }
 
@@ -85,6 +88,7 @@ tasks.register<JavaExec>("mailReindex") {
     description = "Rebuilds one connection's local search index without network access"
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass.set("mail.mcp.cli.MailReindexCommand")
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
     javaLauncher.set(javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) })
 }
 

@@ -1,5 +1,6 @@
 package mail.mcp.sync;
 
+import mail.mcp.embedding.EmbeddingStats;
 import mail.mcp.model.FolderProgress;
 
 /** What a run reports to its caller while it works; every method does nothing by default. */
@@ -27,4 +28,7 @@ public interface SyncListener {
 
     /** Folder progress after a committed batch, at folder end, or for a folder the server no longer lists. */
     default void progress(FolderProgress progress) { }
+
+    /** Embedded and truncated chunk counts after an indexing run with vectors enabled. */
+    default void embeddingSummary(EmbeddingStats stats) { }
 }

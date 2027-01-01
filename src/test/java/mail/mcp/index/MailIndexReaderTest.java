@@ -562,6 +562,164 @@ class MailIndexReaderTest {
                 var result = r.search(null, SearchField.ANY, null, 0, 10, text -> { throw new AssertionError("no snippets"); }, mail.mcp.model.DateRange.parse("2026-10-26", null), null);
                 assertThat(result.hits()).extracting(h -> h.card().key()).containsExactly("c", "a", "b");
                 assertThat(result.hits()).allSatisfy(h -> { assertThat(h.score()).isZero(); assertThat(h.snippet()).isNull(); assertThat(h.snippetAttachmentFile()).isNull(); });
+                assertThat(result.mode()).isEqualTo("lexical");
+                assertThat(result.totalIsExact()).isTrue();
+            }
+        }
+    }
+
+    private void putVector(MailIndex writer, String key, String folder, Instant date, String messageId,
+                           String from, String subject, String body, List<mail.mcp.model.MailChunk> extra,
+                           List<float[]> vectors) {
+        var attachments = new java.util.ArrayList<AttachmentInfo>();
+        var chunks = new java.util.ArrayList<mail.mcp.model.MailChunk>();
+        var allVectors = new java.util.ArrayList<float[]>();
+        chunks.add(new mail.mcp.model.MailChunk(null, 0, null, body));
+        allVectors.add(vectors == null ? null : vectors.getFirst());
+        if (extra != null) {
+            for (int i = 0; i < extra.size(); i++) {
+                var chunk = extra.get(i);
+                chunks.add(chunk);
+                allVectors.add(vectors == null ? null : vectors.get(i + 1));
+                if (chunk.file() != null) {
+                    attachments.add(new AttachmentInfo(chunk.file(), "vec.txt", "text/plain", 1, null, false, null, null));
+                }
+            }
+        }
+        writer.put(new MessageMeta(key, folder, "INBOX", key, 0, null, Instant.now(), MessageState.CONVERTED, null),
+                new MailMessage(subject, from == null ? null : List.of(new Address(null, from)), null, null,
+                        date, messageId, null, null, attachments),
+                chunks, vectors == null ? null : allVectors);
+    }
+
+    @Test void prefiltersNearestChunksDirectly() {
+        var date = Instant.parse("2026-10-26T00:00:00Z");
+        var range = DateRange.parse("2026-10-26", "2026-10-28");
+        try (var writer = MailIndex.openWriter(dir, false, "test-v1")) {
+            putVector(writer, "target", "f1", date, "<target>", "user@example.com", "Target", "Target body",
+                    List.of(), List.of(new float[] {0.6f, 0.8f, 0, 0}));
+            putVector(writer, "wrongFolder", "f2", date, "<folder>", "user@example.com", "Wrong folder", "Body",
+                    List.of(), List.of(new float[] {1, 0, 0, 0}));
+            putVector(writer, "wrongSender", "f1", date, "<sender>", "other@example.com", "Wrong sender", "Body",
+                    List.of(), List.of(new float[] {1, 0, 0, 0}));
+            putVector(writer, "wrongDate", "f1", Instant.parse("2026-10-25T00:00:00Z"), "<date>",
+                    "user@example.com", "Wrong date", "Body", List.of(), List.of(new float[] {1, 0, 0, 0}));
+            putVector(writer, "wrongSource", "f1", date, "<source>", "user@example.com", "Wrong source", "Body",
+                    List.of(new mail.mcp.model.MailChunk("1__vec.txt", 0, null, "Attachment")),
+                    java.util.Arrays.asList(null, new float[] {1, 0, 0, 0}));
+            writer.commit();
+            try (var reader = MailIndexReader.open(dir).orElseThrow()) {
+                var result = reader.hybrid("zzzznomatch", SearchField.BODY, "f1", 0, 10, null, range,
+                        "user@example.com", new float[] {1, 0, 0, 0});
+                assertThat(result.mode()).isEqualTo("hybrid");
+                assertThat(result.totalIsExact()).isFalse();
+                assertThat(result.total()).isOne();
+                var hit = result.hits().getFirst();
+                assertThat(hit.card().key()).isEqualTo("target");
+                assertThat(hit.snippet()).isEqualTo("Target body");
+                assertThat(hit.snippetChunk()).isZero();
+                assertThat(hit.snippetAttachmentFile()).isNull();
+
+                // The same query text differentiates an attachment source only when the field allows it.
+                var any = reader.hybrid("zzzznomatch", SearchField.ANY, "f1", 0, 10, null, range,
+                        "user@example.com", new float[] {1, 0, 0, 0});
+                assertThat(any.hits()).extracting(hitInfo -> hitInfo.card().key())
+                        .containsExactly("wrongSource", "target");
+                var attachmentOnly = reader.hybrid("zzzznomatch", SearchField.ATTACHMENT_TEXT, "f1", 0, 10, null,
+                        range, "user@example.com", new float[] {1, 0, 0, 0});
+                assertThat(attachmentOnly.hits()).extracting(hitInfo -> hitInfo.card().key())
+                        .containsExactly("wrongSource");
+                assertThat(attachmentOnly.hits().getFirst().snippetAttachmentFile()).isEqualTo("1__vec.txt");
+            }
+        }
+    }
+
+    @Test void fusesGroupRanksOnce() {
+        var date = Instant.parse("2026-10-26T00:00:00Z");
+        try (var writer = MailIndex.openWriter(dir, false, "test-v1")) {
+            putVector(writer, "a", "f1", date, "<a>", "user@example.com", "A", "needle needle needle needle",
+                    List.of(), List.of(new float[] {0.4f, 0.916515f, 0, 0}));
+            putVector(writer, "b", "f1", date, "<copy-b>", "user@example.com", "B", "needle",
+                    List.of(new mail.mcp.model.MailChunk("1__vec.txt", 0, "VectorHeading", "vector passage beta")),
+                    List.of(new float[] {0.2f, 0.979796f, 0, 0}, new float[] {1, 0, 0, 0}));
+            putVector(writer, "b2", "f2", date, "<copy-b>", "user@example.com", "B", "unrelated body",
+                    List.of(), List.of(new float[] {0.8f, 0.6f, 0, 0}));
+            putVector(writer, "c", "f1", date, "<c>", "user@example.com", "C",
+                    "needle filler filler filler filler filler filler filler filler", List.of(),
+                    List.of(new float[] {0.6f, 0.8f, 0, 0}));
+            putVector(writer, "d", "f1", date, "<d>", "user@example.com",
+                    "needle " + "filler ".repeat(50), "unrelated body", List.of(), null);
+            writer.commit();
+            try (var reader = MailIndexReader.open(dir).orElseThrow()) {
+                var lexical = reader.search("needle", SearchField.ANY, null, 0, 100);
+                assertThat(lexical.hits()).extracting(hit -> hit.card().key())
+                        .containsExactlyInAnyOrder("a", "b", "c", "d");
+                var lexicalRanks = new java.util.HashMap<String, Integer>();
+                for (int i = 0; i < lexical.hits().size(); i++) {
+                    lexicalRanks.put(lexical.hits().get(i).card().key(), i + 1);
+                }
+                var vecRanks = java.util.Map.of("b", 1, "c", 2, "a", 3);
+                var expectedOrder = java.util.stream.Stream.of("a", "b", "c", "d")
+                        .sorted(java.util.Comparator.comparingDouble((String key) -> {
+                            Integer vecRank = vecRanks.get(key);
+                            return -(1.0 / (20 + lexicalRanks.get(key))
+                                    + (vecRank == null ? 0 : 1.0 / (20 + vecRank)));
+                        }).thenComparing(java.util.Comparator.naturalOrder()))
+                        .toList();
+                var result = reader.hybrid("needle", SearchField.ANY, null, 0, 100, null,
+                        DateRange.parse(null, null), null, new float[] {1, 0, 0, 0});
+                assertThat(result.mode()).isEqualTo("hybrid");
+                assertThat(result.totalIsExact()).isFalse();
+                assertThat(result.total()).isEqualTo(4);
+                var hits = result.hits();
+                assertThat(hits).extracting(hit -> hit.card().key()).containsExactlyElementsOf(expectedOrder);
+                var byKey = new java.util.HashMap<String, mail.mcp.model.SearchHit>();
+                hits.forEach(hit -> byKey.put(hit.card().key(), hit));
+
+                for (var entry : byKey.entrySet()) {
+                    int lexRank = lexicalRanks.get(entry.getKey());
+                    Integer vecRank = vecRanks.get(entry.getKey());
+                    double expected = 1.0 / (20 + lexRank)
+                            + (vecRank == null ? 0 : 1.0 / (20 + vecRank));
+                    assertThat(entry.getValue().score()).isCloseTo((float) expected,
+                            org.assertj.core.data.Offset.offset(1e-5f));
+                }
+
+                var b = byKey.get("b");
+                assertThat(b.snippet()).isEqualTo("vector passage beta").doesNotContain("**");
+                assertThat(b.snippetAttachmentFile()).isEqualTo("1__vec.txt");
+                assertThat(b.snippetAttachmentName()).isEqualTo("vec.txt");
+                assertThat(b.breadcrumb()).isEqualTo("VectorHeading");
+                assertThat(b.copies()).containsExactly(new MessageCopy("b2", "f2"));
+
+                var a = byKey.get("a");
+                assertThat(a.snippet()).contains("**needle**");
+                assertThat(a.snippetChunk()).isZero();
+                assertThat(a.snippetAttachmentFile()).isNull();
+
+                var d = byKey.get("d");
+                assertThat(d.snippet()).isNull();
+                assertThat(d.snippetChunk()).isNull();
+                assertThat(d.snippetAttachmentFile()).isNull();
+                assertThat(d.copies()).isEmpty();
+            }
+        }
+
+        // Equal lexical and vector contributions choose the lexical passage.
+        Path tieDir = dir.resolve("tie");
+        try (var writer = MailIndex.openWriter(tieDir, false, "test-v1")) {
+            putVector(writer, "tie", "f1", date, "<tie>", "user@example.com", "Tie", "needle needle",
+                    List.of(new mail.mcp.model.MailChunk("1__vec.txt", 0, null, "vector tie")),
+                    List.of(new float[] {0.3f, 0.953939f, 0, 0}, new float[] {1, 0, 0, 0}));
+            writer.commit();
+            try (var reader = MailIndexReader.open(tieDir).orElseThrow()) {
+                var result = reader.hybrid("needle", SearchField.ANY, null, 0, 10, null,
+                        DateRange.parse(null, null), null, new float[] {1, 0, 0, 0});
+                assertThat(result.total()).isOne();
+                var hit = result.hits().getFirst();
+                assertThat(hit.score()).isCloseTo((float) (2.0 / 21), org.assertj.core.data.Offset.offset(1e-5f));
+                assertThat(hit.snippet()).contains("**needle**");
+                assertThat(hit.snippetAttachmentFile()).isNull();
             }
         }
     }

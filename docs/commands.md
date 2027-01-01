@@ -31,10 +31,19 @@ Common rules:
   syncs the same connection. A running MCP server that is not syncing does not block them.
 - The same three need [pandoc](https://pandoc.org/installing.html) on `PATH` and check for it
   before they open the index or the mailbox.
+- When local vectors are enabled (the default `user2-small`; see
+  [client environment variables](clients.md#environment-variables)), the three indexing commands
+  prepare and load the selected model on first use: built-in missing or corrupt files are fetched
+  and verified before indexing, while a manual local model never downloads. They print an
+  `Embedded <N> chunks (<M> truncated)` summary line at the end when vectors are enabled. Changing
+  the model, enabling or disabling vectors, or changing a model's vector version requires an
+  explicit `mail-reindex <connection>`; `mail-sync` and `mail-reprocess` refuse a mismatched index
+  before changing it or signing in.
 - Output shows folder paths and counts. Addresses, subjects, credentials and server error text
   are never printed. Failures print `RESULT: FAILED (<fixed message>)`. For a local storage or
   unexpected error the message names only the exception class; `mail-sync` writes its stack trace
-  to stderr, which may show local file paths.
+  to stderr, which may show local file paths. Model file and initialization errors name the model
+  problem without message content or credentials.
 - Log messages go to stderr; Lucene may print a `jdk.incubator.vector` warning there.
 
 ## mail-sync
@@ -64,8 +73,14 @@ Connection: mailru (imap, app-password; address and credentials hidden)
   Applying moves and flag changes
   INBOX: 100 downloaded, 0 failed, 0 removed (in progress)
   INBOX: 120 downloaded, 1 failed, 2 removed
+  Embedded 140 chunks (0 truncated)
 RESULT: OK (1 folders, 120 downloaded, 1 failed, 2 removed)
 ```
+
+The `Embedded` line appears only when vectors are enabled; it counts successfully embedded chunks
+and chunks whose model input exceeded the token limit. If one message fails to embed, its chunks
+are still indexed lexically and a safe warning is logged; the run continues. A model download,
+verification or initialization failure stops the run before mailbox access.
 
 The run goes through these stages; the same stages appear as `phase` in the MCP `syncStatus`
 tool:
@@ -146,10 +161,13 @@ stay as they are.
 Mail reprocess (offline)
   1000 messages processed
   failed: MIME parsing failed (MessagingException): 2
+  Embedded 1800 chunks (1 truncated)
 RESULT: OK (1002 messages, 1000 converted, 2 failed)
 ```
 
-Progress prints every 1,000 messages; failure reasons are summarized before the result. A large
+When vectors are enabled, the model is prepared before the index is modified; a vector version
+mismatch refuses the command before any change. The `Embedded` line appears only when vectors are
+enabled. Progress prints every 1,000 messages; failure reasons are summarized before the result. A large
 mailbox takes a while: about 35 minutes for 34 thousand messages with attachments. Finish
 reprocessing a connection before relying on attachment lookup or search: newly extracted files
 can change the numbering of attachment file names.
@@ -168,14 +186,24 @@ produces a warning and the unavailable text is omitted. Restore missing files or
 Downloaded messages finish conversion. Failed messages keep metadata only. Recovery removes
 incomplete directories without metadata.
 
-Run it when a tool says the index was built by an older version. A requested sync also
-rebuilds the index. To retry failed conversions with saved MIME, use `mail-reprocess`.
+With vectors enabled it prepares the selected model before replacing the index, embeds each
+message from the saved originals and writes the current model's vector version. If the model
+cannot load, the existing index stays in place and the command stops once with an error. Run it
+when a tool says the index was built by an older version, when changing `MAIL_MCP_EMBEDDING_MODEL`,
+when enabling or disabling vectors (`none`), or when a model's `vectorVersion` changes. A requested
+sync still rebuilds older schemas, but never rebuilds automatically for a vector mismatch. To retry
+failed conversions with saved MIME, use `mail-reprocess`.
 
 ```text
 Mail reindex (offline)
   1000 messages indexed
+  Embedded 2400 chunks (2 truncated)
 RESULT: OK (1002 messages indexed)
 ```
+
+The `Embedded` line appears only when vectors are enabled. To vectorize an existing archive,
+run `mail-reindex <connection>`; conversion and publication reuse the normal per-message path and
+commit every 100 messages and at the end.
 
 ## mail-analyze
 
@@ -227,4 +255,5 @@ Run it again whenever Google revokes or expires the token.
 | A sign-in was rejected | Fix the configuration, then `mail-sync <connection>` |
 | A new version converts mail differently (see its release notes) | `mail-reprocess <connection>` |
 | A tool says the index was built by an older version | `mail-reindex <connection>`, or ask the agent to `sync` |
+| Change the embedding model, enable/disable vectors, or a model's `vectorVersion` changed | Set `MAIL_MCP_EMBEDDING_MODEL` (or update the model), then `mail-reindex <connection>` |
 | The Gmail OAuth token expired | `gmail-oauth <connection>`, then `mail-sync <connection>` |

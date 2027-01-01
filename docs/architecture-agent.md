@@ -15,9 +15,9 @@ maintained in `docs/results.md`; pending checks and release scope are in `docs/p
 `convert/PdfText`, `XlsxText`/`XlsText` and `PptxText`/`PptText` are adapted from redmine-mcp-server
 `extraction/parser/{PdfTextParser,XlsxTextParser,PptxTextParser}.java` at commit `f62b3e5`.
 
-Optional tool-output secret replacement is described in `docs/redaction-agent.md`.
-PII anonymization, MCP resources, embeddings and mail writing are not implemented; current
-boundaries are in `docs/decisions.md`.
+Optional tool-output secret replacement is described in `docs/redaction-agent.md`. Optional local
+embeddings (`embedding/`) add vectors to CHUNK documents and hybrid search; PII anonymization, MCP
+resources and mail writing are not implemented; current boundaries are in `docs/decisions.md`.
 
 ## Transport and execution
 
@@ -71,6 +71,9 @@ pandoc or network access. Indexing, search and highlighting use the same per-fie
   `SimpleQueryParser` and `UnifiedHighlighter`, all on the catalog's version.
 - **PDFBox 3.0.5**, **POI poi-ooxml and poi-scratchpad 5.4.1** — PDF, XLSX/PPTX text;
   HWPF/HSSF/HSLF for binary DOC/XLS/PPT, HSMF/HMEF for MSG/TNEF children and message text.
+- **ONNX Runtime GPU `1.20.0`**, **DJL Hugging Face tokenizers `0.40.0`** — in-process local
+  embeddings on CPU and optional NVIDIA CUDA; the runtime artifact bundles native libraries for
+  Windows and Linux x64 only. Versions match `lucene-rag-server` at `644ddad` (RT-14).
 - StAX from the JDK for SOAP; no generated EWS classes, no `ews-java-api`.
 - **Gradle 9.8.2** wrapper with the version catalog `gradle/libs.versions.toml`.
 
@@ -89,23 +92,30 @@ There is no `service/` layer. Dependencies flow downward only:
 ```
 tools/ ──► sync/SyncService ──► sync/ ──► source/ (MailSource; ews/, imap/)
   │                                ├────► mime/, convert/
-  │                                └────► store/, index/
-  └──────────────────► store/, index/          (committed tool readers)
+  │                                ├────► store/, index/
+  │                                └────► embedding/
+  ├──────────────────► store/, index/          (committed tool readers)
+  └──────────────────► embedding/                (query vectors for hybrid search)
 index/ ──► store/                              (reconciliation)
        └─► mime/                               (read-only snippet attachment enumeration)
 connections/ ──► source/                        (builds lazy MailSource session factories)
+embedding/ ──► model/                           (local catalog, files, ONNX session, vectors)
 model/   — shared disk and catalog records
 api/     — MCP wire records returned by tools
 config/  — Spring configuration, properties, MCP transport and HTTP checks
-cli/ ──► sync/, connections/, source/, store/, index/  (user-run commands without Spring)
+cli/ ──► sync/, connections/, source/, store/, index/, embedding/  (user-run commands without Spring)
 ```
+
+`config/` wires the shared `EmbeddingService` bean (`MailMcpProperties.embeddingService()`), which
+is used by `SearchTools`, `SyncService` and the CLI commands; `embedding/` does not depend on
+`config/` or `tools/`.
 
 ### Existing packages
 
 | Package | Responsibility | What goes here |
 |---|---|---|
 | `MailMcpServerApplication` | Entry point. Empty apart from command dispatch. | Nothing else. |
-| `config/` | Spring wiring. | `MailMcpProperties` (`mail-mcp.*`), `ConnectionsConfig` (loader + registry beans), `JsonConfig`, `SyncConfig` (`SyncService` with `Pandoc::locate`), `TransportSettings`, `HttpTransportConfig`, `HttpRequestGuard`. |
+| `config/` | Spring wiring. | `MailMcpProperties` (`mail-mcp.*` including embedding model/device), `ConnectionsConfig` (loader + registry beans), `JsonConfig`, `SyncConfig` (`EmbeddingService` and `SyncService` with `Pandoc::locate`), `TransportSettings`, `HttpTransportConfig`, `HttpRequestGuard`. |
 | `connections/` | The connections file and the registry. | `ConnectionsFile` (JSON shape), `ConnectionsLoader`, `ConnectionDefinition`, `EnvironmentPlaceholders`, `Secret` (literal, `WindowsCredential` or `PasswordCommand`, asked for only at sign-in), `SecretUnavailableException`, `ConnectionType`, `AuthKind`, `ConnectionRegistry`, `MailConnection`, `MailConnectionFactory`. `MailConnection.openSource()` supplies a fresh lazy IMAP or EWS session, owned by its caller. |
 | `source/` (root) | Common mailbox session contract. | `MailSource`, `RemoteFolder`, `FolderChanges`, `RemoteMessageInfo`, `Downloaded`, `MessageUnavailableException` (GONE/TOO_LARGE leaves the session usable). |
 | `source/ews/` | Read-only EWS source and thin client. | `EwsMailSource`, `EwsClient`, `EwsOperation` (allow-list), `EwsXml` (envelope, parser settings), `EwsResponseReader` (StAX), `EwsTransport` + `HttpClient5EwsTransport`, result records (`EwsFolderNode`, `EwsFolderPage`, `EwsSyncPage`), `Ews*Exception`. See `docs/ews-source-agent.md`. |
@@ -114,7 +124,8 @@ cli/ ──► sync/, connections/, source/, store/, index/  (user-run commands 
 | `source/oauth/google/` | Google Desktop OAuth and refresh credentials. | All `Google*` classes and the package-private `OAuthJson` helper. Depends on shared `source/oauth/` components. See `docs/gmail-oauth-agent.md`. |
 | `model/` | Shared disk records and lifecycle. | `MessageState`, `MessageMeta`, `MessageFingerprint`, `LocalFolder`, `MailMessage`, `Address`, `AttachmentInfo`, `MessageCard`, `MessageCopy`, `SearchHit`, `SearchResults`, `ThreadResults`, `FolderProgress`, `SyncStatus`, one type per file. |
 | `store/` | Local message directories and metadata. | `MessageStore`: UUID paths, atomic `meta.json`, `folders.json` and `sync-status.json`, listing and deletion. See `docs/storage-agent.md`. |
-| `index/` | Derived Lucene catalog and committed readers. | `MailIndex`: schema 6, MESSAGE metadata and CHUNK passages, NRT key/ref/`stableId` lookups, `IndexedObservation` for sync comparisons, commit and reconciliation; `IndexLockedException`. `MailAnalyzers` shares per-field analysis, `SearchField` defines groups. `MailIndexReader` reads committed counts, sorted cards and scored search hits without the writer lock. Package-private `SearchSnippets` highlights the winning indexed passage after paging. See `docs/storage-agent.md`. |
+| `index/` | Derived Lucene catalog and committed readers. | `MailIndex`: schema 6, MESSAGE metadata and CHUNK passages with optional cosine vectors, `vectorVersion` commit data, NRT key/ref/`stableId` lookups, `IndexedObservation` for sync comparisons, commit and reconciliation; `IndexLockedException` and `VectorVersionMismatchException`. `MailAnalyzers` shares per-field analysis, `SearchField` defines groups. `MailIndexReader` reads committed counts, sorted cards, lexical/hybrid scored search hits without the writer lock. Package-private `SearchSnippets` highlights lexical passages or renders safe semantic context after paging. See `docs/storage-agent.md`. |
+| `embedding/` | Optional local ONNX models and vectors. | `ModelCatalog` (built-in `user2-small` entry and manual `model.json` parsing/validation), `ModelSpec`, `ModelFiles` (pinned downloads, locks, verification and atomic replacement), `OnnxDevice`, `EmbeddingBackend`, `OnnxEmbeddingModel` (CPU/CUDA session, tokenizer limits, pooling/normalization), `EmbeddingService` (shared lazy process session, indexing runs, formatting, inference lock, per-message failure), exceptions and `EmbeddingStats`. See `docs/search.md#search-modes` and `docs/clients.md#environment-variables`. |
 | `tools/` | Thin `@McpTool` adapters, Spring `@Service` beans. | `ConnectionTools` (`listConnections`), `SyncTools` (`sync`, `syncStatus`), `MailTools` (`listFolders`, `listMessages`, `getMessage`, `getAttachment`), `SearchTools` (`search`, `summarizeSenders`), `ThreadTools` (`getThread`), `ToolLogger`. |
 | `api/` | Stable MCP response records with `@Schema`. | Discovery, sync start/status, folder/message pages, body chunks, attachment references, `SearchResult`, `SearchHitInfo`, `GetThreadResult`, `ThreadMessageInfo` and `MessageCopyInfo`. Never expose `source/` or `model/` records or settings here. |
 | `sync/` | One synchronization run and local conversion. | `SyncRunner`, `SyncListener`, `SyncPhase`, `MessageProcessor`, `Processed`: report stages to the status file and a listener; reconcile by state/identity, discover all folders and metadata, reuse unique apparent moves before unmatched removals, download/convert in batches of 100, save all cursors after all changes commit. Caller owns the source and writer. `SyncService` owns background runs, `SyncStart` their immediate result; `SyncErrors` shares fixed CLI/status failure messages. |

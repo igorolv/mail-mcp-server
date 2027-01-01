@@ -25,7 +25,10 @@ mail-mcp:
   connections-file: ${MAIL_MCP_CONNECTIONS_FILE:}
   # Tool output only. Downloads, disk, index and original paths stay unchanged.
   redact-secrets: ${MAIL_MCP_REDACT_SECRETS:false}
-  # Optional user word groups; a missing file leaves analysis unchanged.
+  # Local embedding model: user2-small (default), a manual local model id, or none for lexical only.
+  embedding-model: ${MAIL_MCP_EMBEDDING_MODEL:user2-small}
+  # ONNX device: auto (CUDA then CPU fallback), cpu, cuda or cuda:<id>.
+  onnx-device: ${MAIL_MCP_ONNX_DEVICE:auto}
 
 server:
   address: ${MAIL_MCP_HTTP_ADDRESS:127.0.0.1}

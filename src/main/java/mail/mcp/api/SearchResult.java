@@ -17,7 +17,8 @@ public record SearchResult(
         String field,
         @Schema(description = "Folder key searched; absent for all folders.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         String folder,
-        @Schema(description = "Matching messages; copies of one message count once.", requiredMode = Schema.RequiredMode.REQUIRED)
+        @Schema(description = "Matching message groups; copies of one message count once. For hybrid, " +
+                "the size of the bounded final set (at most 100 groups).", requiredMode = Schema.RequiredMode.REQUIRED)
         int total,
         @Schema(description = "Position of this page.", requiredMode = Schema.RequiredMode.REQUIRED)
         int offset,
@@ -33,5 +34,11 @@ public record SearchResult(
         Instant until,
         @Schema(description = "Applied sender address filter.", nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         @JsonInclude(JsonInclude.Include.NON_NULL)
-        String from
+        String from,
+        @Schema(description = "Effective search mode: lexical or hybrid; lexical when an omitted hybrid "
+                + "request fell back.", requiredMode = Schema.RequiredMode.REQUIRED)
+        String mode,
+        @Schema(description = "True when total is the exact number of matches; false for the bounded hybrid set.",
+                requiredMode = Schema.RequiredMode.REQUIRED)
+        boolean totalIsExact
 ) { }

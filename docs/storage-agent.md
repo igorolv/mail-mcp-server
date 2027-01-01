@@ -7,7 +7,8 @@ processing, search and attachment text. Principles and data flow: `docs/plan.md`
 <a id="planned-chunk-index"></a>
 ## Chunk index
 
-The lexical and reading part of [Д42](decisions.md#2-current-decisions) uses BM25.
+The lexical and reading part of [Д42](decisions.md#2-current-decisions) uses BM25; optional local
+embeddings add one vector per chunk and hybrid search.
 
 Keep the existing sync session, writer, batch commits and cursor order. For each download,
 save the original and sync metadata, decode attachments, convert text in memory, split
@@ -22,7 +23,7 @@ the index contains one MESSAGE and 16 CHUNK documents.
 | Document | Data and use |
 |---|---|
 | MESSAGE | Catalog key, sync observations, headers, thread links, descriptors and source counts. Metadata queries include messages without text. |
-| CHUNK | Owner key, body or attachment, exact stored filename if applicable, source-local ordinal, heading path, stored text and searchable context. Sender address, date and numeric folder key support direct filters. |
+| CHUNK | Owner key, body or attachment, exact stored filename if applicable, source-local ordinal, heading path, stored text and searchable context, and optional cosine `KnnFloatVectorField` vector. Sender address, date and numeric folder key support direct filters. |
 
 Use the local key for ownership. A move changes the MESSAGE and the chunks' numeric
 folder DocValues together before commit. No conversion is needed.
@@ -32,12 +33,27 @@ Search ranks chunks, collapses them by message and groups matching copies before
 paging. A hit can identify a stored chunk for the reading tools. Original paths remain
 available. Filter output independently for each chunk before rendering a snippet.
 
-### Future vector work (IT-35)
+### Vectors and model versions
 
-If embedding one message fails, publish its complete chunk set without vectors.
-Keep the converted state and BM25 searchability. Store no retry state. Subsequent
-syncs leave unchanged messages alone. An explicit `mail-reindex` rebuilds from originals.
-Model initialization failure stops indexing.
+With vectors enabled, chunks of one message are embedded before `put` in per-message batches
+chosen by the model's CPU/CUDA batch size for the session's actual device; vectors are added to the
+same CHUNK documents before atomic publication and publication order is unchanged. A direct folder
+move or metadata update preserves existing vectors; deleting a message removes all its chunks and
+vectors. Full `mail-reindex` rebuilds vectors from saved originals through the same per-message
+indexing code and `SyncRunner.restore`, committing every 100 messages and at the end. There is no
+vector cache, reuse between messages, lookup by text hash or second index.
+
+The selected model's `vectorVersion` is stored as the `vectorVersion` commit key alongside
+`schema=6`; lexical indexes omit the key. Opening a writer compares the stored version with the
+expected configuration in either direction; a mismatch requires an explicit
+`mail-reindex <connection>` and is never rebuilt automatically. Sync and `mail-reprocess` refuse
+such an index before modifying it or signing in, while lexical reads remain available on a
+compatible schema. A model download, verification or initialization failure stops indexing with
+one error. If embedding one message fails, its complete chunk set is published without vectors,
+keeping the converted state and BM25/hybrid lexical searchability; no retry state is stored and
+unchanged syncs leave the message alone. Embedded and truncated chunk counts are logged per
+indexing run and never stored in Lucene. See [search.md](search.md#search-modes) for search
+behavior and [clients.md](clients.md#environment-variables) for model settings.
 
 ## Disk layout
 
@@ -289,11 +305,13 @@ are separate context fields. The filter-only `chunkSender` holds normalized send
 numeric DocValues-only `chunkFolder` holds the number in the local folder key. Both types use
 `keySort`. No aggregate text field is built.
 
-Every commit carries `schema=6` (`MailIndex.SCHEMA`). Readers and writers treat an absent
-or different schema and the legacy `wordForms` commit key as incompatible. This prevents
-mixing old custom stems with standard Lucene analysis. Writers rebuild incompatible indexes
-in place with `OpenMode.CREATE`. `openWriter(dir, true)` always recreates the index.
-No second generation is kept.
+Every commit carries `schema=6` (`MailIndex.SCHEMA`), plus `vectorVersion` only for an index with
+vectors. Readers and writers treat an absent or different schema and the legacy `wordForms` commit
+key as incompatible. This prevents mixing old custom stems with standard Lucene analysis. Writers
+rebuild incompatible schema indexes in place with `OpenMode.CREATE`; a vector version mismatch on
+a current schema is refused instead (`VectorVersionMismatchException`) and needs an explicit
+offline rebuild. `openWriter(dir, true)` always recreates the index with the expected vector
+version. No second generation is kept.
 The next `SyncRunner.restore` reconciles every missing entry from disk before network access:
 converted entries repeat local conversion without rewriting originals or metadata,
 downloaded entries are processed,

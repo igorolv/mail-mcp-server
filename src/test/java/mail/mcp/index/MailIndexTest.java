@@ -336,6 +336,76 @@ class MailIndexTest {
         }
     }
 
+    @Test void movesPreserveVectors() throws Exception {
+        String a = store().newKey();
+        String b = store().newKey();
+        var date = Instant.parse("2026-10-25T12:00:00Z");
+        var messageA = new mail.mcp.model.MailMessage("A", null, null, null, date, null, null, null, null);
+        var messageB = new mail.mcp.model.MailMessage("B", null, null, null, date, null, null, null,
+                java.util.List.of(new mail.mcp.model.AttachmentInfo("1__file", "file.txt", "text/plain", 1,
+                        null, false, null, null)));
+        try (var index = MailIndex.openWriter(connectionDir, false, "test-v1")) {
+            index.put(meta(a, "f1", "101"), messageA,
+                    java.util.List.of(new mail.mcp.model.MailChunk(null, 0, null, "Alpha")),
+                    java.util.List.of(new float[] {1, 0, 0, 0}));
+            index.put(meta(b, "f1", "102"), messageB,
+                    java.util.List.of(new mail.mcp.model.MailChunk(null, 0, null, "Beta"),
+                            new mail.mcp.model.MailChunk("1__file", 0, null, "Gamma")),
+                    java.util.List.of(new float[] {0, 1, 0, 0}, new float[] {0, 0, 1, 0}));
+            index.commit();
+        }
+        var moved = new MessageMeta(a, "f2", "Archive", "new/ref", 12, "a".repeat(64),
+                date, MessageState.CONVERTED, null);
+        try (var index = MailIndex.openWriter(connectionDir, false, "test-v1")) {
+            index.updateMetadata(moved);
+            index.commit();
+        }
+        try (var directory = FSDirectory.open(connectionDir.resolve("index"));
+             var reader = org.apache.lucene.index.DirectoryReader.open(directory)) {
+            assertThat(reader.getIndexCommit().getUserData()).containsEntry("vectorVersion", "test-v1");
+            var searcher = new org.apache.lucene.search.IndexSearcher(reader);
+            assertThat(searcher.count(new org.apache.lucene.search.TermQuery(
+                    new org.apache.lucene.index.Term("type", "CHUNK")))).isEqualTo(3);
+            var nearA = searcher.search(new org.apache.lucene.search.KnnFloatVectorQuery("vector",
+                    new float[] {1, 0, 0, 0}, 10), 10);
+            assertThat(nearA.scoreDocs).hasSize(3);
+            var owners = java.util.Arrays.stream(nearA.scoreDocs)
+                    .map(hit -> {
+                        try { return reader.storedFields().document(hit.doc).get("owner"); }
+                        catch (IOException e) { throw new java.io.UncheckedIOException(e); }
+                    }).toList();
+            assertThat(owners).contains(a, b);
+            var inArchive = searcher.search(new org.apache.lucene.search.KnnFloatVectorQuery("vector",
+                    new float[] {1, 0, 0, 0}, 10,
+                    org.apache.lucene.document.NumericDocValuesField.newSlowExactQuery("chunkFolder", 2L)), 10);
+            assertThat(inArchive.scoreDocs).hasSize(1);
+            assertThat(reader.storedFields().document(inArchive.scoreDocs[0].doc).get("owner")).isEqualTo(a);
+            var chunksByOwner = searcher.count(new org.apache.lucene.search.TermQuery(
+                    new org.apache.lucene.index.Term("owner", b)));
+            assertThat(chunksByOwner).isEqualTo(3); // MESSAGE + two CHUNK documents
+        }
+        try (var index = MailIndex.openWriter(connectionDir, false, "test-v1")) {
+            index.delete(b);
+            index.commit();
+        }
+        try (var directory = FSDirectory.open(connectionDir.resolve("index"));
+             var reader = org.apache.lucene.index.DirectoryReader.open(directory)) {
+            assertThat(reader.numDocs()).isEqualTo(2);
+            var searcher = new org.apache.lucene.search.IndexSearcher(reader);
+            assertThat(searcher.count(new org.apache.lucene.search.TermQuery(
+                    new org.apache.lucene.index.Term("type", "CHUNK")))).isOne();
+            assertThat(searcher.count(new org.apache.lucene.search.TermQuery(
+                    new org.apache.lucene.index.Term("owner", b)))).isZero();
+            var all = searcher.search(new org.apache.lucene.search.KnnFloatVectorQuery("vector",
+                    new float[] {0, 0, 1, 0}, 10), 10);
+            assertThat(all.scoreDocs).allSatisfy(hit -> {
+                try {
+                    assertThat(reader.storedFields().document(hit.doc).get("owner")).isEqualTo(a);
+                } catch (IOException e) { throw new java.io.UncheckedIOException(e); }
+            });
+        }
+    }
+
     @Test void headersBodyAndDateUseTheSpecifiedFields() throws Exception {
         var meta = meta(store().newKey(), "f1", "101");
         var date = Instant.parse("2026-10-25T12:00:00Z");

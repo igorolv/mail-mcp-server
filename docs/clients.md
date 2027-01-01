@@ -203,9 +203,33 @@ These settings change the server's defaults:
 | `MAIL_MCP_HTTP_TOKEN` | unset | Optional. When set, every request needs a bearer token. Without it, binding outside loopback logs a warning |
 | `MAIL_MCP_HTTP_ALLOWED_HOSTS` | unset | Additional comma-separated host names or IP literals without ports |
 | `MAIL_MCP_HTTP_ALLOWED_ORIGINS` | unset | Additional comma-separated HTTP(S) origins including scheme and any port |
-| `MAIL_MCP_DATA_DIR` | `%USERPROFILE%\.mail-mcp-server` | Root of local data and logs |
+| `MAIL_MCP_DATA_DIR` | `%USERPROFILE%\.mail-mcp-server` | Root of local data, logs and models |
 | `MAIL_MCP_CONNECTIONS_FILE` | `<data-dir>\connections.json` | The [connections file](connections.md) |
 | `MAIL_MCP_REDACT_SECRETS` | `false` | Replace recognized secrets in tool responses ([Secret filter](security.md#secret-filter)) |
+| `MAIL_MCP_EMBEDDING_MODEL` | `user2-small` | Local model id, or `none` for lexical-only search. Omission selects the built-in `user2-small` (`vectorVersion=user2-small-v1`, `maxTokens=4096`). Any other valid single-segment id loads a manually installed model in `<data-dir>\models\<id>\` |
+| `MAIL_MCP_ONNX_DEVICE` | `auto` | `auto` tries CUDA device 0 then falls back to CPU; `cpu`; `cuda`; or `cuda:<id>`. Changing only the device needs no rebuild |
+
+Model settings apply to the MCP server and the user-run commands. The server does not load, check
+or download model files at startup or on reading tools. With vectors enabled, the first `sync`,
+`mail-sync`, `mail-reindex` or `mail-reprocess` prepares the selected model; for the built-in
+`user2-small` this automatically fetches only missing or corrupt files from the pinned HTTPS
+Hugging Face source (`Pood666/USER2-small` @ `d89a03d851150c462f6db888b81d3b8d9aa0e7f3`) into
+`<data-dir>\models\user2-small\` (about 143 MB), verifies pinned sizes and SHA-256 digests, and
+reuses the loaded model for the rest of the process. A manual model (`MAIL_MCP_EMBEDDING_MODEL=<id>`)
+requires `model.json`, `model.onnx` (plus any external weight files) and `tokenizer.json` in
+`<data-dir>\models\<id>\` and never downloads; `model.json` holds `vectorVersion` and `maxTokens`,
+optional `queryPrefix`, `passagePrefix`, `pooling` (`mean`/`cls`), `cpuBatchSize` (default 1) and
+`cudaBatchSize` (default 4). Invalid ids, missing files or malformed `model.json` fail clearly.
+
+Changing the selected model, enabling or disabling vectors, or changing a model's `vectorVersion`
+requires an explicit `mail-reindex <connection>` per connection; sync and `mail-reprocess` refuse
+a mismatched index before changing it or signing in. Restart the server after changing either
+setting. `MAIL_MCP_EMBEDDING_MODEL=none` uses lexical search and reads without model files, network
+requests or native model initialization. The bundled ONNX Runtime supports CPU on Windows and Linux
+x64 and optional NVIDIA CUDA; it bundles no macOS or ARM64 native libraries. In Docker, the model
+cache lives under the mounted `/data` directory; the first indexing with vectors needs outbound
+HTTPS access to the pinned model files. [Search modes](search.md#search-modes) describe search
+behavior and fallbacks.
 
 Set them where the client starts the server, then restart it. Claude Code:
 

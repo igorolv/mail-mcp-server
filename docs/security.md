@@ -7,6 +7,7 @@ What the server does and does not do with your mailboxes, your credentials and y
 - [Credentials](#credentials)
 - [HTTP access](#http-access)
 - [Local data](#local-data)
+- [Local embedding model](#local-embedding-model)
 - [What the model sees](#what-the-model-sees)
 - [Secret filter](#secret-filter)
 
@@ -83,7 +84,8 @@ Everything is stored locally and **unfiltered** under the data directory
 (`%USERPROFILE%\.mail-mcp-server\<connection>\` by default):
 
 - downloaded MIME (`message.eml`), its metadata and original attachment files,
-- the Lucene index, including body and attachment text in chunks,
+- the Lucene index, including body and attachment text in chunks and, when enabled, local vectors,
+- model files under `<data-dir>\models\<id>\` and the tokenizer native cache under `<data-dir>\cache\`,
 - logs in `<data-dir>\logs\`; passwords are never logged.
 
 Expect roughly the size of the mailbox plus its text. Messages deleted on the server are deleted
@@ -93,6 +95,27 @@ its directory.
 Attachments are converted by pandoc with `--sandbox`, one process per file, and by PDFBox and
 Apache POI inside the server. Macros and formulas are not executed, and external links are not
 opened.
+
+## Local embedding model
+
+Embeddings run in process with ONNX Runtime and DJL's tokenizer; no external inference service is
+called and no mail data is sent anywhere. With the default built-in `user2-small`, the first
+indexing (`sync`, `mail-sync`, `mail-reindex` or `mail-reprocess`) automatically downloads only
+missing or corrupt pinned model files from `https://huggingface.co` to
+`<data-dir>\models\user2-small\`. Those HTTPS requests contain no mailbox data, credentials or
+queries. Pinned file sizes and SHA-256 digests are verified on download and before the first load
+in each process; later uses reuse the loaded session. Reads and hybrid search never download or
+repair files; only indexing may repair a corrupt built-in file, atomically after verifying its
+replacement. `MAIL_MCP_ONNX_DEVICE` selects `auto`, `cpu`, `cuda` or `cuda:<id>`; CUDA libraries
+come from the packaged ONNX Runtime GPU artifact, and unsupported platforms can use CPU only if
+their native runtime is available (the 1.20.0 artifact bundles Windows/Linux x64 only).
+Manually installed local ONNX models (`MAIL_MCP_EMBEDDING_MODEL=<id>`) never download and must be
+placed under `<data-dir>\models\<id>\`. `MAIL_MCP_EMBEDDING_MODEL=none` avoids model files, native
+initialization, downloads and vectors entirely.
+
+Queries and model inputs are not logged; one safe warning is logged when a single message fails
+to embed and is indexed without vectors. Model errors never include message text, queries or
+credentials. Local vectors and formatted model inputs are never returned by MCP tools.
 
 ## What the model sees
 

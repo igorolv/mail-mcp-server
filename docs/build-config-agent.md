@@ -66,6 +66,26 @@ Bound from `mail-mcp.*` in `application.yml` into `config/MailMcpProperties`:
 | `MAIL_MCP_DATA_DIR` | `%USERPROFILE%\.mail-mcp-server` | Root of local data: `<data-dir>\<connection>\`, `logs\` |
 | `MAIL_MCP_CONNECTIONS_FILE` | `<data-dir>\connections.json` | The connections file |
 | `MAIL_MCP_REDACT_SECRETS` | `false` | Optional secret replacement in tool response text; restart to apply. CLI output and local data stay unfiltered. See `docs/redaction-agent.md`. |
+| `MAIL_MCP_EMBEDDING_MODEL` | `user2-small` | Local embedding model: built-in `user2-small`, a valid single-segment manual id under `<data-dir>/models/<id>/`, or `none`. Omission selects `user2-small`; invalid blank/path ids fail clearly. Changing model, enabling/disabling or changing `vectorVersion` requires explicit `mail-reindex <connection>`. |
+| `MAIL_MCP_ONNX_DEVICE` | `auto` | `auto` (CUDA device 0 if available and initializes, otherwise CPU fallback), `cpu`, `cuda` or `cuda:<id>`. Device choice never changes `vectorVersion`; only the device change needs no rebuild. |
+
+The selected model is shared across connections in one process and loaded lazily on first indexing
+or hybrid query, never at startup or by a lexical read. `user2-small` (`Pood666/USER2-small` @
+`d89a03d851150c462f6db888b81d3b8d9aa0e7f3`, verified against `deepvk/USER2-small`,
+`vectorVersion=user2-small-v1`, `maxTokens=4096`, prefixes `search_query: ` / `search_document: `,
+`sentence_embedding` + L2 norm, CPU batch 1 / CUDA batch 4) downloads only missing or corrupt pinned
+files on first indexing under `<data-dir>/models/user2-small/`. A manual model requires `model.json`
+(`vectorVersion`, `maxTokens`, optional `queryPrefix`, `passagePrefix`, `pooling` `"mean"`/`"cls"`,
+optional `cpuBatchSize` default 1 and `cudaBatchSize` default 4), `model.onnx` (with any external
+weight files) and `tokenizer.json`, and never downloads. Downloads and first loads are SHA-256
+verified; indexing takes a file lock and replaces a corrupt built-in file only after verifying a
+fresh download. CPU inference uses the RT-14 thread limit
+`Math.max(1, Math.min(4, availableProcessors / 2))` and `interOpNumThreads = 1`.
+`onnxruntime_gpu:1.20.0` bundles Windows and Linux x64 natives only; CUDA is optional and needs an
+NVIDIA-capable platform. Unit tests use fake backends and loopback downloads; the real-model test
+`LocalEmbeddingTest.checksSelectedCpuModel` is opt-in via
+`MAIL_MCP_TEST_EMBEDDING_MODEL_DIR` pointing at locally downloaded `user2-small` files (no test
+downloads weights).
 
 To add a setting: add a component to `MailMcpProperties` (or a nested record), a line under
 `mail-mcp:` in `application.yml` with a `MAIL_MCP_*` override, and a row to this table and to
@@ -156,7 +176,10 @@ MIME/body retrieval; read/star of known messages comes with the folder changes (
 changes and reused moves increase no counter and preserve content, state/error and download time.
 
 Rebuilding an incompatible index prints progress every 1,000
-messages, like `mail-reindex`; the MCP `sync` tool restores silently. Batch lines are cumulative;
+messages, like `mail-reindex`; the MCP `sync` tool restores silently. With vectors enabled the
+selected model is prepared before the mailbox is contacted and the run prints an
+`Embedded <N> chunks (<M> truncated)` line; a vector version mismatch refuses the run before
+signing in. Batch lines are cumulative;
 the result sums only completed folder lines, including folders deleted locally. Configuration
 and unexpected local details stay off stdout: the result line names only the exception class, and
 the stack trace goes to stderr (`SyncErrors.needsStackTrace`). An IMAP failure also prints one WARN line to stderr
@@ -185,7 +208,10 @@ It is checked after configuration/selection and before the Lucene writer is open
 The command processes sorted message keys with both metadata and `message.eml`, including
 previous conversion failures. Download failures without MIME and incomplete directories stay
 unchanged on disk. Failed metadata-only entries remain indexed without increasing the
-processed counter. The command replaces extracted attachments, writes converted or failed
+processed counter. With vectors enabled it refuses a vector version mismatch before modifying the
+index, prepares the selected model before opening the writer, embeds converted messages, and
+prints an `Embedded <N> chunks (<M> truncated)` line; an isolated message embedding failure keeps
+its lexical chunks. The command replaces extracted attachments, writes converted or failed
 metadata and replaces the indexed chunks. It commits every 100
 processed messages and at the end. Distinct failure reasons are printed in descending count order
 (ties by reason). Conversion uses one sandboxed pandoc process per HTML body, no retries or
@@ -198,15 +224,23 @@ skip when it is absent.
 source or contacting a mailbox. Gradle alternative: `.\gradlew.bat mailReindex --args="work"`.
 Pandoc must be on `PATH` and is checked before opening or recreating the index.
 
-The command forces recreation in place, then calls `SyncRunner.restore`. Converted messages
+The command prepares the selected embedding model before recreating the index, so a model failure
+leaves the usable index in place, then forces recreation in place with the expected vector version
+and calls `SyncRunner.restore`. Converted messages
 are rebuilt from originals without rewriting them or their metadata. Downloaded messages
 finish processing. Failed messages get metadata only. Incomplete directories are removed.
-The index commits every 100 entries and at the end. See [storage](storage-agent.md#lucene-catalog-and-reconciliation)
+With vectors enabled chunks are embedded per message through the same path as sync and an
+`Embedded <N> chunks (<M> truncated)` line is printed; a full rebuild is the explicit way to
+vectorize an archive or change the model/vector version. The index commits every 100 entries and at
+the end. See [storage](storage-agent.md#lucene-catalog-and-reconciliation)
 for index compatibility. The result counts all indexed messages, including failed
 metadata entries.
 
 Old-schema indexes also recreate automatically when a writer opens during sync; until then,
-search, listMessages and getThread ask for reindexing. Reader tools never initiate a rebuild.
+search, listMessages and getThread ask for reindexing. A vector version mismatch on a current
+schema is never rebuilt automatically: sync and `mail-reprocess` refuse it before modifying the
+index or signing in, and lexical reads stay available until the explicit rebuild. Reader tools
+never initiate a rebuild or load/download model files.
 Saved read/star observations survive the offline rebuild; old metadata without flags remains
 unknown until a user-requested sync.
 

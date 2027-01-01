@@ -1,5 +1,7 @@
 package mail.mcp.sync;
 
+import mail.mcp.embedding.EmbeddingService;
+import mail.mcp.embedding.EmbeddingStats;
 import mail.mcp.index.IndexedObservation;
 import mail.mcp.index.MailIndex;
 import mail.mcp.model.LocalFolder;
@@ -51,19 +53,31 @@ public final class SyncRunner {
     private final MailIndex index;
     private final MailSource source;
     private final MessageProcessor processor;
+    private final EmbeddingService embeddings;
     private final Consumer<String> checkpoint;
 
     public SyncRunner(MessageStore store, MailIndex index, MailSource source, MessageProcessor processor) {
-        this(store, index, source, processor, point -> { });
+        this(store, index, source, processor, null, point -> { });
+    }
+
+    public SyncRunner(MessageStore store, MailIndex index, MailSource source, MessageProcessor processor,
+                      EmbeddingService embeddings) {
+        this(store, index, source, processor, embeddings, point -> { });
     }
 
     /** Package-local interruption seam for offline recovery tests. */
     SyncRunner(MessageStore store, MailIndex index, MailSource source, MessageProcessor processor,
                Consumer<String> checkpoint) {
+        this(store, index, source, processor, null, checkpoint);
+    }
+
+    SyncRunner(MessageStore store, MailIndex index, MailSource source, MessageProcessor processor,
+               EmbeddingService embeddings, Consumer<String> checkpoint) {
         this.store = store;
         this.index = index;
         this.source = source;
         this.processor = processor;
+        this.embeddings = embeddings;
         this.checkpoint = checkpoint;
     }
 
@@ -87,14 +101,23 @@ public final class SyncRunner {
         var report = new Report(listener);
         // Only a run that did not complete can leave meta.json and the index apart (docs/decisions.md, Д30).
         boolean checkMetadata = !store.readSyncStatus().map(status -> "completed".equals(status.state())).orElse(false);
+        var embeddingRun = embeddings == null ? null : embeddings.newIndexingRun();
         try {
             report.phase(SyncPhase.CHECKING_LOCAL);
-            synchronize(checkMetadata, report);
+            synchronize(checkMetadata, report, embeddingRun);
             report.write("completed", Instant.now(), null, false);
+            if (embeddings != null && embeddings.enabled() && embeddingRun != null) {
+                logEmbedding(embeddingRun.stats());
+                listener.embeddingSummary(embeddingRun.stats());
+            }
         } catch (RuntimeException e) {
             report.write("failed", Instant.now(), SyncErrors.describe(e), SyncErrors.signInRejected(e));
             throw e;
         }
+    }
+
+    private static void logEmbedding(EmbeddingStats stats) {
+        log.info("Indexing embedded {} chunks ({} truncated)", stats.embedded(), stats.truncated());
     }
 
     /** Restores missing catalog entries from disk without accessing a mailbox. */
@@ -107,12 +130,27 @@ public final class SyncRunner {
         restore(store, index, processor, count -> { }, progress, true);
     }
 
+    /** Offline restore with the selected model; the caller logs the run summary. */
+    public static EmbeddingStats restore(MessageStore store, MailIndex index, MessageProcessor processor,
+                                        EmbeddingService embeddings, IntConsumer progress) {
+        var run = embeddings == null ? null : embeddings.newIndexingRun();
+        var stats = restore(store, index, processor, run, count -> { }, progress, true);
+        if (embeddings != null && embeddings.enabled()) { logEmbedding(stats); }
+        return stats;
+    }
+
     /**
      * @param checked       running count of documents compared with meta.json when checkMetadata is true
      * @param checkMetadata compare every meta.json with the index; see {@link MailIndex#reconcile(MessageStore, boolean)}
      */
     static void restore(MessageStore store, MailIndex index, MessageProcessor processor, IntConsumer checked,
                         IntConsumer progress, boolean checkMetadata) {
+        restore(store, index, processor, null, checked, progress, checkMetadata);
+    }
+
+    private static EmbeddingStats restore(MessageStore store, MailIndex index, MessageProcessor processor,
+                                          EmbeddingService.IndexingRun embeddingRun, IntConsumer checked,
+                                          IntConsumer progress, boolean checkMetadata) {
         int count = 0;
         var changed = new HashSet<String>();
         for (String key : index.reconcile(store, checkMetadata, checked, changed)) {
@@ -125,20 +163,30 @@ public final class SyncRunner {
                     case CONVERTED -> processor.load(meta);
                     case FAILED -> new Processed(meta, null, List.of());
                 };
-                index.put(processed.meta(), processed.message(), processed.chunks());
+                put(index, processed, embeddingRun);
             }
             count++;
             if (count % 100 == 0) { index.commit(); }
             progress.accept(count);
         }
         index.commit();
+        return embeddingRun == null ? EmbeddingStats.ZERO : embeddingRun.stats();
     }
 
-    private void synchronize(boolean checkMetadata, Report report) {
+    private static void put(MailIndex index, Processed processed, EmbeddingService.IndexingRun embeddingRun) {
+        List<float[]> vectors = null;
+        if (embeddingRun != null && processed.message() != null && !processed.chunks().isEmpty()) {
+            vectors = embeddingRun.embedOrEmpty(processed.message(), processed.chunks(),
+                    type -> log.warn("Embedding failed for one message ({}); indexed its chunks without vectors", type));
+        }
+        index.put(processed.meta(), processed.message(), processed.chunks(), vectors);
+    }
+
+    private void synchronize(boolean checkMetadata, Report report, EmbeddingService.IndexingRun embeddingRun) {
         var listener = report.listener;
         Consumer<FolderProgress> progress = report::progress;
         listener.checkingLocal(checkMetadata);
-        restore(store, index, processor, listener::checked, listener::restored, checkMetadata);
+        restore(store, index, processor, embeddingRun, listener::checked, listener::restored, checkMetadata);
         var local = store.folders();
         report.phase(SyncPhase.SIGNING_IN);
         listener.signingIn();
@@ -304,7 +352,7 @@ public final class SyncRunner {
                 var processed = meta.state() == MessageState.DOWNLOADED
                         ? retrying("converting a message", () -> processor.process(meta))
                         : new Processed(meta, null, List.of());
-                put(processed);
+                put(index, processed, embeddingRun);
                 currentRefs.put(ref, key);
                 if (processed.meta().state() == MessageState.CONVERTED) { downloaded++; }
                 else { failed++; }
@@ -453,10 +501,6 @@ public final class SyncRunner {
         store.delete(old.key());
         index.delete(old.key());
         return true;
-    }
-
-    private void put(Processed processed) {
-        index.put(processed.meta(), processed.message(), processed.chunks());
     }
 
     /** Runs one local step of a message again after a storage failure; the step is idempotent. */

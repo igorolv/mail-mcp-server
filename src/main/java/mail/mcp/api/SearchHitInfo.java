@@ -25,7 +25,8 @@ public record SearchHitInfo(
         String state,
         @Schema(description = "Relevance score, higher is better; 0 for date-only search.", requiredMode = Schema.RequiredMode.REQUIRED)
         float score,
-        @Schema(description = "Passage from the body or an attachment text with matches in **bold**; absent for date-only search or without text.", nullable = true,
+        @Schema(description = "Passage from the body or an attachment text; lexical matches are wrapped in "
+                + "**bold**, semantic-only passages are plain context. Absent for date-only search or without text.", nullable = true,
                 requiredMode = Schema.RequiredMode.NOT_REQUIRED)
         @JsonInclude(JsonInclude.Include.NON_NULL)
         String snippet,

@@ -10,6 +10,9 @@ jakarta-mail = "2.1.5"
 lucene = "10.5.2"
 pdfbox = "3.0.5"
 poi = "5.4.1"
+# In-process embeddings: ONNX Runtime (CPU plus optional NVIDIA CUDA) and DJL's Hugging Face tokenizer.
+onnxruntime = "1.20.0"
+djl-tokenizers = "0.40.0"
 
 [plugins]
 spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }
@@ -30,3 +33,5 @@ lucene-highlighter = { module = "org.apache.lucene:lucene-highlighter", version.
 pdfbox = { module = "org.apache.pdfbox:pdfbox", version.ref = "pdfbox" }
 poi-ooxml = { module = "org.apache.poi:poi-ooxml", version.ref = "poi" }
 poi-scratchpad = { module = "org.apache.poi:poi-scratchpad", version.ref = "poi" }
+onnxruntime = { module = "com.microsoft.onnxruntime:onnxruntime_gpu", version.ref = "onnxruntime" }
+djl-tokenizers = { module = "ai.djl.huggingface:tokenizers", version.ref = "djl-tokenizers" }

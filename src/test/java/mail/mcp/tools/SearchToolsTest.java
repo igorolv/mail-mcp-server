@@ -5,6 +5,8 @@ import mail.mcp.connections.AuthKind;
 import mail.mcp.connections.ConnectionDefinition;
 import mail.mcp.connections.ConnectionRegistry;
 import mail.mcp.connections.ConnectionType;
+import mail.mcp.embedding.EmbeddingService;
+import mail.mcp.embedding.TestEmbeddings;
 import mail.mcp.index.MailIndex;
 import mail.mcp.mime.MimeReader;
 import mail.mcp.model.Address;
@@ -309,6 +311,299 @@ class SearchToolsTest {
             }
         }
         assertThat(registry.isInitialized("local")).isFalse();
+    }
+
+    private EmbeddingService vectorService(TestEmbeddings.FakeBackend backend, String version, int dimension,
+                                           int batchSize) {
+        TestEmbeddings.install(dir, TestEmbeddings.MODEL_ID, version, 4096, batchSize, batchSize);
+        backend.dimension = dimension;
+        return TestEmbeddings.create(TestEmbeddings.properties(dir, TestEmbeddings.MODEL_ID),
+                (d, spec, device, nativeCache) -> backend);
+    }
+
+    private TestEmbeddings.FakeBackend fixedQueryBackend(int dimension, float[] queryVector) {
+        var backend = new TestEmbeddings.FakeBackend();
+        backend.dimension = dimension;
+        backend.responder = texts -> {
+            float[][] vectors = new float[texts.size()][];
+            boolean[] cut = new boolean[texts.size()];
+            for (int i = 0; i < texts.size(); i++) {
+                vectors[i] = texts.get(i).startsWith("q: ") ? queryVector.clone()
+                        : TestEmbeddings.defaultVector(texts.get(i), dimension);
+            }
+            return new mail.mcp.embedding.EmbeddingBackend.Batch(vectors, cut);
+        };
+        return backend;
+    }
+
+    private String putWithVectors(MailIndex index, String folder, String subject, String from, Instant date,
+                                  String messageId, List<mail.mcp.model.MailChunk> chunks, List<float[]> vectors) {
+        String key = store.newKey();
+        var attachments = new java.util.ArrayList<AttachmentInfo>();
+        for (var chunk : chunks) {
+            if (chunk.file() != null) {
+                String file = chunk.file();
+                String name = file.contains("__") ? file.substring(file.indexOf("__") + 2) : file;
+                boolean present = attachments.stream().anyMatch(a -> a.file().equals(file));
+                if (!present) {
+                    attachments.add(new AttachmentInfo(file, name, "text/plain", 1, null, false, null, null));
+                }
+            }
+        }
+        var message = new MailMessage(subject, from == null ? null : List.of(new Address(null, from)), null, null,
+                date, messageId, null, null, attachments);
+        var meta = new MessageMeta(key, folder, "INBOX", key, 0, null, Instant.now(), MessageState.CONVERTED, null);
+        index.put(meta, message, chunks, vectors);
+        return key;
+    }
+
+    private SearchTools toolsAt(Path connectionDir, EmbeddingService embeddings) {
+        var mapper = new JsonConfig().mailMcpObjectMapper();
+        var definition = new ConnectionDefinition("local", null, ConnectionType.IMAP, AuthKind.APP_PASSWORD,
+                null, null, connectionDir, null);
+        var localRegistry = new ConnectionRegistry(List.of(definition), d -> {
+            throw new AssertionError("no mail source for local reads");
+        });
+        return new SearchTools(localRegistry, mapper, embeddings);
+    }
+
+    @Test void pagesFixedVectorCandidates() throws Exception {
+        var mapper = new JsonConfig().mailMcpObjectMapper();
+        var backend = fixedQueryBackend(4, new float[] {1, 0, 0, 0});
+        var embeddings = vectorService(backend, "test-v1", 4, 1);
+        var chunks = new java.util.ArrayList<mail.mcp.model.MailChunk>();
+        var vectors = new java.util.ArrayList<float[]>();
+        for (int i = 0; i < 501; i++) {
+            chunks.add(new mail.mcp.model.MailChunk(null, i, null, "crowded passage " + i));
+            vectors.add(new float[] {1, 0, 0, 0});
+        }
+        String crowded;
+        try (var index = MailIndex.openWriter(dir, false, "test-v1")) {
+            crowded = putWithVectors(index, "f1", "Crowded", "user@example.com",
+                    Instant.parse("2026-10-26T00:00:00Z"), "<crowded>", chunks, vectors);
+            putWithVectors(index, "f1", "Second", "user@example.com", Instant.parse("2026-10-26T00:00:00Z"),
+                    "<second>", List.of(new mail.mcp.model.MailChunk(null, 0, null, "second passage")),
+                    List.of(new float[] {0.99f, 0.141067f, 0, 0}));
+            index.commit();
+        }
+        var vectorTools = toolsAt(dir, embeddings);
+        var first = vectorTools.search("local", "zzzznomatch", "body", null, 0, 1);
+        assertThat(first.mode()).isEqualTo("hybrid");
+        assertThat(first.totalIsExact()).isFalse();
+        assertThat(first.total()).as("k=500 is requested once; a crowded owner is not paged or retried to fill")
+                .isOne();
+        assertThat(first.hits()).hasSize(1);
+        assertThat(first.hits().getFirst().key()).isEqualTo(crowded);
+        assertThat(first.nextOffset()).isNull();
+        var beyond = vectorTools.search("local", "zzzznomatch", "body", null, 1, 1);
+        assertThat(beyond.total()).isOne();
+        assertThat(beyond.hits()).isEmpty();
+
+        // Many owners: the hybrid list is bounded to 100 groups; lexical totals stay exact beyond 100.
+        Path manyDir = dir.resolve("many");
+        var manyStore = new MessageStore(manyDir, mapper);
+        var manyBackend = fixedQueryBackend(4, new float[] {1, 0, 0, 0});
+        var manyEmbeddings = new EmbeddingService(manyDir.resolve("model-data"), TestEmbeddings.MODEL_ID, "cpu",
+                new mail.mcp.embedding.ModelFiles(), (d, spec, device, nativeCache) -> manyBackend);
+        TestEmbeddings.install(manyDir.resolve("model-data"));
+        try (var index = MailIndex.openWriter(manyDir, false, "test-v1")) {
+            for (int i = 0; i < 102; i++) {
+                String key = manyStore.newKey();
+                var meta = new MessageMeta(key, "f1", "INBOX", key, 0, null, Instant.now(),
+                        MessageState.CONVERTED, null);
+                index.put(meta, new MailMessage("Message " + i, List.of(new Address(null, "user@example.com")),
+                                null, null, Instant.parse("2026-10-26T00:00:00Z"), "<many-" + i + ">", null, null, null),
+                        List.of(new mail.mcp.model.MailChunk(null, 0, null, "needle passage " + i)),
+                        List.of(new float[] {1, 0, 0, 0}));
+            }
+            index.commit();
+        }
+        var manyTools = toolsAt(manyDir, manyEmbeddings);
+        var hybrid = manyTools.search("local", "needle", "body", null, 80, 30);
+        assertThat(hybrid.mode()).isEqualTo("hybrid");
+        assertThat(hybrid.totalIsExact()).isFalse();
+        assertThat(hybrid.total()).isEqualTo(100);
+        assertThat(hybrid.hits()).hasSize(20);
+        assertThat(hybrid.nextOffset()).isNull();
+        var hybridPage = manyTools.search("local", "needle", "body", null, 0, 100);
+        assertThat(hybridPage.hits()).hasSize(100).extracting(mail.mcp.api.SearchHitInfo::key).doesNotHaveDuplicates();
+        var lexical = manyTools.search("local", "needle", "body", null, 100, 20, null, null, null, "lexical");
+        assertThat(lexical.mode()).isEqualTo("lexical");
+        assertThat(lexical.totalIsExact()).isTrue();
+        assertThat(lexical.total()).isEqualTo(102);
+        assertThat(lexical.hits()).hasSize(2);
+        assertThat(lexical.nextOffset()).isNull();
+        var defaultMany = manyTools.search("local", "needle", "body", null, 100, 20);
+        assertThat(defaultMany.mode()).isEqualTo("hybrid");
+        assertThat(defaultMany.total()).isEqualTo(100);
+        assertThat(defaultMany.hits()).isEmpty();
+        var json = mapper.writeValueAsString(hybridPage);
+        assertThat(json).contains("\"mode\":\"hybrid\"").contains("\"totalIsExact\":false")
+                .doesNotContain("vectorVersion", "embedding");
+        var hitJson = mapper.readTree(json).at("/hits/0");
+        assertThat(hitJson.has("key")).isTrue();
+        assertThat(hitJson.has("snippet")).isTrue();
+        assertThat(hitJson.has("snippetChunk")).isTrue();
+        assertThat(hitJson.has("copies")).isFalse();
+        assertThat(hitJson.has("vector")).isFalse();
+    }
+
+    @Test void validatesModesAndOpensWinningChunk() throws Exception {
+        var mapper = new JsonConfig().mailMcpObjectMapper();
+        var backend = fixedQueryBackend(4, new float[] {1, 0, 0, 0});
+        var embeddings = vectorService(backend, "test-v1", 4, 1);
+        Instant date = Instant.parse("2026-10-26T00:00:00Z");
+        String key;
+        try (var index = MailIndex.openWriter(dir, false, "test-v1")) {
+            String file = "1__report.txt";
+            key = putWithVectors(index, "f1", "Needle subject", "sender@example.com", date, "<mode>", List.of(
+                    new mail.mcp.model.MailChunk(null, 0, null, "Needle body"),
+                    new mail.mcp.model.MailChunk(file, 0, "Intro", "First attachment passage"),
+                    new mail.mcp.model.MailChunk(file, 1, "Appendix", "Winning semantic passage with tail")),
+                    List.of(new float[] {0.2f, 0.98f, 0, 0}, new float[] {0.1f, 0.995f, 0, 0},
+                            new float[] {1, 0, 0, 0}));
+            index.commit();
+        }
+        var vectorTools = toolsAt(dir, embeddings);
+        var byDefault = vectorTools.search("local", "zsemanticz", null, null, null, null);
+        assertThat(byDefault.mode()).isEqualTo("hybrid");
+        assertThat(byDefault.totalIsExact()).isFalse();
+        var hit = byDefault.hits().getFirst();
+        assertThat(hit.key()).isEqualTo(key);
+        assertThat(hit.snippet()).isEqualTo("Winning semantic passage with tail").doesNotContain("**");
+        assertThat(hit.snippetChunk()).isOne();
+        assertThat(hit.snippetAttachmentFile()).isEqualTo("1__report.txt");
+        assertThat(hit.snippetAttachmentName()).isEqualTo("report.txt");
+        assertThat(hit.breadcrumb()).isEqualTo("Appendix");
+        var mail = new MailTools(registry, new SyncService(registry,
+                () -> { throw new AssertionError("no pandoc"); }, mapper), mapper);
+        var opening = mail.getAttachment("local", key, hit.snippetAttachmentFile(), hit.snippetChunk());
+        assertThat(opening.text()).isEqualTo("Winning semantic passage with tail");
+        assertThat(opening.breadcrumb()).isEqualTo("Appendix");
+        assertThat(opening.chunk()).isEqualTo(hit.snippetChunk());
+
+        for (String field : new String[] {null, "any", "body", "attachmentText"}) {
+            assertThat(vectorTools.search("local", "needle", field, null, null, null).mode())
+                    .as("default field %s", field).isEqualTo("hybrid");
+        }
+        for (String field : new String[] {"subject", "from", "attachmentName"}) {
+            assertThat(vectorTools.search("local", "needle", field, null, null, null).mode())
+                    .as("metadata field %s", field).isEqualTo("lexical");
+        }
+        var metadataDefault = vectorTools.search("local", "needle", "subject", null, null, null);
+        assertThat(metadataDefault.totalIsExact()).isTrue();
+        var dateOnly = vectorTools.search("local", null, "body", null, null, null, "2026-10-26", "2026-10-27");
+        assertThat(dateOnly.mode()).isEqualTo("lexical");
+        assertThat(dateOnly.totalIsExact()).isTrue();
+        var fromOnly = vectorTools.search("local", null, null, null, null, null, null, null, "sender@example.com");
+        assertThat(fromOnly.mode()).isEqualTo("lexical");
+        var explicitLexical = vectorTools.search("local", "needle", "body", null, null, null, null, null, null, "lexical");
+        assertThat(explicitLexical.mode()).isEqualTo("lexical");
+        assertThat(explicitLexical.totalIsExact()).isTrue();
+        assertThat(explicitLexical.hits().getFirst().snippet()).contains("**Needle**");
+
+        // Vectors disabled: default lexical, explicit hybrid rejected.
+        SearchTools lexicalTools;
+        try (var disabled = EmbeddingService.disabled()) {
+            lexicalTools = toolsAt(dir, disabled);
+            assertThat(lexicalTools.search("local", "needle", null, null, null, null).mode()).isEqualTo("lexical");
+            assertThatThrownBy(() -> lexicalTools.search("local", "needle", null, null, null, null, null, null, null, "hybrid"))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("embedding model");
+        }
+
+        for (String bad : new String[] {"vector", "", "semantic"}) {
+            assertThatThrownBy(() -> vectorTools.search("local", "needle", null, null, null, null, null, null, null, bad))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("mode must be lexical or hybrid");
+        }
+        assertThatThrownBy(() -> vectorTools.search("local", "needle", "subject", null, null, null, null, null, null, "hybrid"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Hybrid search supports field");
+        assertThatThrownBy(() -> vectorTools.search("local", null, "body", null, null, null, "2026-10-26", null, null, "hybrid"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("nonblank query");
+        assertThatThrownBy(() -> vectorTools.search("local", " ", "body", null, null, null, null, null, "sender@example.com", "hybrid"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("nonblank query");
+
+        // Missing model files: explicit hybrid is actionable and never downloads or repairs.
+        var missing = TestEmbeddings.create(TestEmbeddings.properties(dir, "missing-model"),
+                (d, spec, device, nativeCache) -> backend);
+        var missingTools = toolsAt(dir, missing);
+        assertThatThrownBy(() -> missingTools.search("local", "needle", null, null, null, null, null, null, null, "hybrid"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("missing-model")
+                .hasMessageContaining("model.json");
+        assertThat(dir.resolve("models").resolve("missing-model")).doesNotExist();
+        assertThat(registry.isInitialized("local")).isFalse();
+    }
+
+    @Test void fallsBackOnlyForImplicitHybrid() throws Exception {
+        var mapper = new JsonConfig().mailMcpObjectMapper();
+        for (String kind : List.of("lexical-index", "version-mismatch", "missing-files")) {
+            Path connection = dir.resolve(kind);
+            Path modelData = connection.resolve("model-data");
+            var backend = fixedQueryBackend(4, new float[] {1, 0, 0, 0});
+            EmbeddingService embeddings;
+            if (kind.equals("version-mismatch")) {
+                TestEmbeddings.install(modelData, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 1);
+                backend.dimension = 4;
+                embeddings = TestEmbeddings.create(TestEmbeddings.properties(modelData, TestEmbeddings.MODEL_ID),
+                        (d, spec, device, nativeCache) -> backend);
+            } else if (kind.equals("missing-files")) {
+                TestEmbeddings.install(modelData, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 1);
+                Files.delete(modelData.resolve("models").resolve(TestEmbeddings.MODEL_ID).resolve("model.onnx"));
+                backend.dimension = 4;
+                embeddings = TestEmbeddings.create(TestEmbeddings.properties(modelData, TestEmbeddings.MODEL_ID),
+                        (d, spec, device, nativeCache) -> backend);
+            } else {
+                TestEmbeddings.install(modelData, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 1);
+                backend.dimension = 4;
+                embeddings = TestEmbeddings.create(TestEmbeddings.properties(modelData, TestEmbeddings.MODEL_ID),
+                        (d, spec, device, nativeCache) -> backend);
+            }
+            String version = kind.equals("lexical-index") ? null
+                    : kind.equals("version-mismatch") ? "old-v1" : "test-v1";
+            var localStore = new MessageStore(connection, mapper);
+            try (var index = MailIndex.openWriter(connection, false, version)) {
+                for (int i = 0; i < 102; i++) {
+                    String key = localStore.newKey();
+                    var meta = new MessageMeta(key, "f1", "INBOX", key, 0, null, Instant.now(),
+                            MessageState.CONVERTED, null);
+                    index.put(meta, new MailMessage("Subject " + i, List.of(new Address(null, "user@example.com")),
+                                    null, null, Instant.parse("2026-10-26T00:00:00Z"), "<f-" + i + ">", null, null, null),
+                            mail.mcp.convert.MarkdownChunker.split(null, "needle body " + i));
+                }
+                index.commit();
+            }
+            try (embeddings) {
+                var localTools = toolsAt(connection, embeddings);
+                for (var page : List.of(new int[] {0, 20}, new int[] {100, 20}, new int[] {0, 100})) {
+                    var implicit = localTools.search("local", "needle", "body", null, page[0], page[1]);
+                    var explicit = localTools.search("local", "needle", "body", null, page[0], page[1],
+                            null, null, null, "lexical");
+                    assertThat(implicit.mode()).as(kind).isEqualTo("lexical");
+                    assertThat(implicit.totalIsExact()).isTrue();
+                    assertThat(implicit.total()).isEqualTo(102).isEqualTo(explicit.total());
+                    assertThat(implicit.offset()).isEqualTo(explicit.offset());
+                    assertThat(implicit.nextOffset()).isEqualTo(explicit.nextOffset());
+                    assertThat(implicit.hits()).usingRecursiveComparison().isEqualTo(explicit.hits());
+                }
+                assertThat(backend.opens.get()).as("fallback never loads the model").isZero();
+                var explicitHybrid = org.assertj.core.api.Assertions.catchThrowable(() ->
+                        localTools.search("local", "needle", "body", null, null, null,
+                                null, null, null, "hybrid"));
+                assertThat(explicitHybrid).isInstanceOf(IllegalArgumentException.class);
+                if (kind.equals("missing-files")) {
+                    assertThat(explicitHybrid.getMessage()).contains("model.onnx");
+                } else {
+                    assertThat(explicitHybrid.getMessage()).contains("mail-reindex");
+                }
+            }
+            if (kind.equals("missing-files")) {
+                assertThat(modelData.resolve("models").resolve(TestEmbeddings.MODEL_ID).resolve("model.onnx"))
+                        .doesNotExist();
+                try (var files = Files.list(modelData.resolve("models").resolve(TestEmbeddings.MODEL_ID))) {
+                    assertThat(files.map(path -> path.getFileName().toString())
+                            .filter(name -> name.endsWith(".part"))).isEmpty();
+                }
+            }
+        }
     }
 
 }

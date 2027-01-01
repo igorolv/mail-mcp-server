@@ -7,6 +7,9 @@ import mail.mcp.connections.ConnectionsLoader;
 import mail.mcp.connections.MailConnection;
 import mail.mcp.connections.MailConnectionFactory;
 import mail.mcp.connections.SecretUnavailableException;
+import mail.mcp.embedding.EmbeddingService;
+import mail.mcp.embedding.EmbeddingStats;
+import mail.mcp.embedding.ModelUnavailableException;
 import mail.mcp.index.IndexLockedException;
 import mail.mcp.index.MailIndex;
 import mail.mcp.convert.Pandoc;
@@ -45,9 +48,15 @@ public final class MailSyncCommand {
         if (System.getProperty("logback.configurationFile") == null) {
             System.setProperty("logback.configurationFile", "logback-cli.xml");
         }
+        final MailMcpProperties properties;
         try {
-            return run(args, MailMcpProperties.fromEnvironment(System::getenv), System.out,
-                    MailConnectionFactory.standard(), Pandoc::locate, System::getenv);
+            properties = MailMcpProperties.fromEnvironment(System::getenv);
+        } catch (IllegalArgumentException e) {
+            System.out.println("RESULT: FAILED (" + e.getMessage() + ")");
+            return 2;
+        }
+        try {
+            return run(args, properties, System.out, MailConnectionFactory.standard(), Pandoc::locate, System::getenv);
         } catch (RuntimeException e) {
             logFailure(e);
             System.out.println("RESULT: FAILED (" + SyncErrors.describe(e) + ")");
@@ -65,6 +74,17 @@ public final class MailSyncCommand {
 
     static int run(String[] args, MailMcpProperties properties, PrintStream out,
                    MailConnectionFactory factory, Supplier<Pandoc> pandocLocator, UnaryOperator<String> env) {
+        try (var embeddings = properties.embeddingService()) {
+            return run(args, properties, out, factory, pandocLocator, env, embeddings);
+        } catch (IllegalArgumentException e) {
+            out.println("RESULT: FAILED (" + e.getMessage() + ")");
+            return 2;
+        }
+    }
+
+    static int run(String[] args, MailMcpProperties properties, PrintStream out,
+                   MailConnectionFactory factory, Supplier<Pandoc> pandocLocator, UnaryOperator<String> env,
+                   EmbeddingService embeddings) {
         if (args.length != 1 || List.of("--help", "-h").contains(args[0])) {
             out.println("Usage: java -jar mail-mcp-server.jar mail-sync <connection>");
             out.println("Run by the user only; signs in to a real mailbox.");
@@ -92,39 +112,56 @@ public final class MailSyncCommand {
             out.println("RESULT: FAILED (pandoc not found; install pandoc and put it on PATH)");
             return 2;
         }
-        try (MailConnection connection = factory.create(selected)) {
-            MailSource source = connection.openSource();
-            try (MailIndex index = MailIndex.openWriter(selected.connectionDir()); source) {
-                var store = new MessageStore(selected.connectionDir(), new JsonConfig().mailMcpObjectMapper());
-                new SyncRunner(store, index, source, new MessageProcessor(store, pandoc)).run(new SyncListener() {
-                    @Override public void checkingLocal(boolean full) {
-                        out.println(full ? "  Checking every saved message against the index (last run not recorded as completed)"
-                                : "  Checking saved messages against the index");
-                    }
-                    @Override public void checked(int count) {
-                        if (count % 10_000 == 0) { out.println("  " + count + " saved messages checked"); }
-                    }
-                    @Override public void restored(int count) {
-                        if (count % 1_000 == 0) { out.println("  " + count + " messages indexed"); }
-                    }
-                    @Override public void signingIn() { out.println("  Signing in and listing folders"); }
-                    @Override public void checkingFolders(int folders) {
-                        out.println("  Checking changes: " + folders + " folders");
-                    }
-                    @Override public void changes(String path, int added, int removed) {
-                        out.println("  " + path + ": " + added + " new, " + removed + " gone");
-                    }
-                    @Override public void applyingChanges() { out.println("  Applying moves and flag changes"); }
-                    @Override public void progress(FolderProgress progress) {
-                        out.println("  " + progress.path() + ": " + progress.downloaded() + " downloaded, "
-                                + progress.failed() + " failed, " + progress.removed() + " removed"
-                                + (progress.reset() ? ", folder reset" : "")
-                                + (progress.gone() ? ", gone from the server during the run" : "")
-                                + (progress.done() ? "" : " (in progress)"));
-                        if (progress.done()) { done.add(progress); }
-                    }
-                });
+        try {
+            String expectedVersion = embeddings.enabled() ? embeddings.vectorVersion() : null;
+            MailIndex.requireVectorVersion(selected.connectionDir(), expectedVersion);
+            if (embeddings.enabled()) { embeddings.prepareIndexing(); }
+            try (MailConnection connection = factory.create(selected)) {
+                MailSource source = connection.openSource();
+                try (MailIndex index = MailIndex.openWriter(selected.connectionDir(), false, expectedVersion); source) {
+                    var store = new MessageStore(selected.connectionDir(), new JsonConfig().mailMcpObjectMapper());
+                    new SyncRunner(store, index, source, new MessageProcessor(store, pandoc), embeddings)
+                            .run(new SyncListener() {
+                        @Override public void checkingLocal(boolean full) {
+                            out.println(full ? "  Checking every saved message against the index (last run not recorded as completed)"
+                                    : "  Checking saved messages against the index");
+                        }
+                        @Override public void checked(int count) {
+                            if (count % 10_000 == 0) { out.println("  " + count + " saved messages checked"); }
+                        }
+                        @Override public void restored(int count) {
+                            if (count % 1_000 == 0) { out.println("  " + count + " messages indexed"); }
+                        }
+                        @Override public void signingIn() { out.println("  Signing in and listing folders"); }
+                        @Override public void checkingFolders(int folders) {
+                            out.println("  Checking changes: " + folders + " folders");
+                        }
+                        @Override public void changes(String path, int added, int removed) {
+                            out.println("  " + path + ": " + added + " new, " + removed + " gone");
+                        }
+                        @Override public void applyingChanges() { out.println("  Applying moves and flag changes"); }
+                        @Override public void progress(FolderProgress progress) {
+                            out.println("  " + progress.path() + ": " + progress.downloaded() + " downloaded, "
+                                    + progress.failed() + " failed, " + progress.removed() + " removed"
+                                    + (progress.reset() ? ", folder reset" : "")
+                                    + (progress.gone() ? ", gone from the server during the run" : "")
+                                    + (progress.done() ? "" : " (in progress)"));
+                            if (progress.done()) { done.add(progress); }
+                        }
+                        @Override public void embeddingSummary(EmbeddingStats stats) {
+                            if (embeddings.enabled()) {
+                                out.println("  Embedded " + stats.embedded() + " chunks (" + stats.truncated() + " truncated)");
+                            }
+                        }
+                    });
+                }
             }
+        } catch (ModelUnavailableException e) {
+            out.println("RESULT: FAILED (" + e.getMessage() + ")");
+            return 1;
+        } catch (MailIndex.VectorVersionMismatchException e) {
+            out.println("RESULT: FAILED (" + e.getMessage() + ")");
+            return 1;
         } catch (IndexLockedException e) {
             out.println("RESULT: FAILED (" + SyncErrors.describe(e) + ")");
             return 5;

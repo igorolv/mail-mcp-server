@@ -18,6 +18,7 @@ import org.apache.lucene.queryparser.simple.SimpleQueryParser;
 import org.apache.lucene.search.BooleanClause;
 import org.apache.lucene.search.BooleanQuery;
 import org.apache.lucene.search.IndexSearcher;
+import org.apache.lucene.search.KnnFloatVectorQuery;
 import org.apache.lucene.search.MatchAllDocsQuery;
 import org.apache.lucene.search.MatchNoDocsQuery;
 import org.apache.lucene.search.PrefixQuery;
@@ -27,6 +28,7 @@ import org.apache.lucene.search.ScoreMode;
 import org.apache.lucene.search.Sort;
 import org.apache.lucene.search.SortField;
 import org.apache.lucene.search.TermQuery;
+import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.store.FSDirectory;
 
 import java.io.IOException;
@@ -40,6 +42,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -59,6 +62,11 @@ public final class MailIndexReader implements AutoCloseable {
     private static final Set<String> THREAD_FIELDS = Set.of("key", "ref", "messageId", "date", "from", "subject", "inReplyTo", "references");
     private static final Set<String> CARD_FIELDS = Set.of("key", "ref", "date", "from", "subject", "attachmentNames", "state",
             "read", "flagged", "labels");
+    private static final Set<String> VECTOR_COORDINATES = Set.of("owner", "source", "position", "ordinal");
+    private static final int VECTOR_CANDIDATES = 500;
+    private static final int BRANCH_GROUPS = 100;
+    private static final int FUSED_GROUPS = 100;
+    private static final int RRF_K = 20;
     private final FSDirectory directory;
     private final DirectoryReader reader;
     private final IndexSearcher searcher;
@@ -97,6 +105,12 @@ public final class MailIndexReader implements AutoCloseable {
 
     public boolean current() {
         try { return MailIndex.current(reader.getIndexCommit().getUserData()); }
+        catch (IOException e) { throw new UncheckedIOException(e); }
+    }
+
+    /** Committed vector version, or null for a lexical index. */
+    public String vectorVersion() {
+        try { return reader.getIndexCommit().getUserData().get(MailIndex.VECTOR_VERSION); }
         catch (IOException e) { throw new UncheckedIOException(e); }
     }
 
@@ -198,8 +212,231 @@ public final class MailIndexReader implements AutoCloseable {
                             file, name == null || name.isBlank() ? file : name, copies));
                 }
             }
-            return new SearchResults(total, List.copyOf(hits));
+            return new SearchResults(total, List.copyOf(hits), "lexical", true);
         } catch (IOException e) { throw new UncheckedIOException(e); }
+    }
+
+    private record OwnerWinner(int doc, String key, float score, int position, int ordinal) { }
+
+    private record BranchGroup(Object identity, List<String> members, String representative, OwnerWinner winner) { }
+
+    private record Fused(Object identity, List<String> members, BranchGroup lexical, int lexicalRank,
+                         BranchGroup vector, int vectorRank, double score, boolean lexicalChosen,
+                         String representative, OwnerWinner winner) { }
+
+    private record MutableGroup(Object identity, LinkedHashSet<String> members, String representative,
+                                OwnerWinner winner) { }
+
+    /**
+     * Hybrid search: IT-33 lexical ranking and one filtered nearest-neighbor query meet by copy-group
+     * identity through reciprocal rank fusion. The final set is bounded to 100 groups.
+     */
+    public SearchResults hybrid(String query, SearchField field, String folderKey, int offset, int limit,
+                                UnaryOperator<String> outputText, DateRange range, String from, float[] queryVector) {
+        if (offset < 0 || limit < 1) { throw new IllegalArgumentException("Invalid offset or limit"); }
+        if (queryVector == null || queryVector.length == 0) {
+            throw new IllegalArgumentException("A query vector is required");
+        }
+        try {
+            var matches = matches(query, field, folderKey, range, from);
+            var identities = new HashMap<String, Document>(matches.identities);
+            var lexicalGroups = new ArrayList<BranchGroup>();
+            for (var group : matches.groups) {
+                if (lexicalGroups.size() >= BRANCH_GROUPS) { break; }
+                String representative = group.getFirst();
+                Winner winner = matches.winners.get(representative);
+                Document identityDoc = matches.identities.get(representative);
+                lexicalGroups.add(new BranchGroup(groupIdentity(representative, identityDoc), List.copyOf(group),
+                        representative, new OwnerWinner(winner.hit.doc, representative, winner.hit.score,
+                        winner.position, winner.ordinal)));
+            }
+            var vectorGroups = vectorGroups(queryVector, field, folderKey, range, from, identities);
+            var combined = new LinkedHashMap<Object, MutableGroup>();
+            var lexicalRanks = new HashMap<Object, Integer>();
+            var vectorRanks = new HashMap<Object, Integer>();
+            for (int i = 0; i < lexicalGroups.size(); i++) {
+                BranchGroup group = lexicalGroups.get(i);
+                lexicalRanks.put(group.identity(), i + 1);
+                mergeGroup(combined, group);
+            }
+            for (int i = 0; i < vectorGroups.size(); i++) {
+                BranchGroup group = vectorGroups.get(i);
+                vectorRanks.put(group.identity(), i + 1);
+                mergeGroup(combined, group);
+            }
+            var lexicalByIdentity = new HashMap<Object, BranchGroup>();
+            var vectorByIdentity = new HashMap<Object, BranchGroup>();
+            lexicalGroups.forEach(group -> lexicalByIdentity.put(group.identity(), group));
+            vectorGroups.forEach(group -> vectorByIdentity.put(group.identity(), group));
+            List<Fused> fused = new ArrayList<>(combined.size());
+            for (var entry : combined.entrySet()) {
+                Object identity = entry.getKey();
+                MutableGroup group = entry.getValue();
+                BranchGroup lexical = lexicalByIdentity.get(identity);
+                BranchGroup vector = vectorByIdentity.get(identity);
+                Integer lexRank = lexicalRanks.get(identity);
+                Integer vecRank = vectorRanks.get(identity);
+                double score = (lexRank == null ? 0 : 1.0 / (RRF_K + lexRank))
+                        + (vecRank == null ? 0 : 1.0 / (RRF_K + vecRank));
+                boolean lexPassage = lexical != null && lexical.winner().ordinal() >= 0;
+                boolean vecPassage = vector != null && vector.winner().ordinal() >= 0;
+                BranchGroup chosen;
+                boolean lexicalChosen;
+                if (lexPassage && vecPassage) {
+                    double lexContribution = 1.0 / (RRF_K + lexRank);
+                    double vecContribution = 1.0 / (RRF_K + vecRank);
+                    if (lexContribution >= vecContribution) { chosen = lexical; lexicalChosen = true; }
+                    else { chosen = vector; lexicalChosen = false; }
+                } else if (lexPassage) { chosen = lexical; lexicalChosen = true; }
+                else if (vecPassage) { chosen = vector; lexicalChosen = false; }
+                else { chosen = lexical != null ? lexical : vector; lexicalChosen = lexical != null; }
+                fused.add(new Fused(identity, List.copyOf(group.members()), lexical, lexRank == null ? 0 : lexRank,
+                        vector, vecRank == null ? 0 : vecRank, score, lexicalChosen, chosen.representative(),
+                        chosen.winner()));
+            }
+            fused.sort(Comparator.comparingDouble((Fused item) -> item.score()).reversed()
+                    .thenComparing(Fused::representative));
+            int total = Math.min(FUSED_GROUPS, fused.size());
+            if (offset >= total) { return new SearchResults(total, List.of(), "hybrid", false); }
+            int end = (int) Math.min(total, (long) offset + limit);
+            var snippets = new SearchSnippets(matches.parsed, outputText, analyzer);
+            List<SearchHit> hits = new ArrayList<>();
+            var fields = searcher.storedFields();
+            for (Fused item : fused.subList(offset, end)) {
+                String key = item.representative();
+                var doc = fields.document(messageId(key));
+                List<MessageCopy> copies = fusedCopies(item.members(), key, identities);
+                if (item.winner().ordinal() < 0) {
+                    hits.add(new SearchHit(card(doc), (float) item.score(), null, null, null, null, null, copies));
+                    continue;
+                }
+                var passage = fields.document(item.winner().doc());
+                String source = passage.get("source");
+                String snippet = item.lexicalChosen()
+                        ? snippets.render(source, passage.get(source))
+                        : snippets.context(passage.get(source));
+                String file = passage.get("file");
+                String name = file == null ? null
+                        : MailIndex.catalog(doc).message().attachments().get(item.winner().position()).name();
+                hits.add(new SearchHit(card(doc), (float) item.score(), snippet, item.winner().ordinal(),
+                        passage.get("breadcrumb"), file, name == null || name.isBlank() ? file : name, copies));
+            }
+            return new SearchResults(total, List.copyOf(hits), "hybrid", false);
+        } catch (IOException e) { throw new UncheckedIOException(e); }
+    }
+
+    private static void mergeGroup(Map<Object, MutableGroup> combined, BranchGroup group) {
+        MutableGroup target = combined.get(group.identity());
+        if (target == null) {
+            combined.put(group.identity(), new MutableGroup(group.identity(), new LinkedHashSet<>(group.members()),
+                    group.representative(), group.winner()));
+        } else {
+            target.members().addAll(group.members());
+        }
+    }
+
+    private static Object groupIdentity(String key, Document identity) {
+        CopyIdentity copy = identity == null ? null : copyIdentity(identity);
+        return copy != null ? copy : "key:" + key;
+    }
+
+    private List<BranchGroup> vectorGroups(float[] queryVector, SearchField field, String folderKey, DateRange range,
+                                           String from, Map<String, Document> identities) throws IOException {
+        Query filter = chunkFilter(field, folderKey, range, from);
+        Query nearest = new KnnFloatVectorQuery(MailIndex.VECTOR_FIELD, queryVector, VECTOR_CANDIDATES, filter);
+        TopDocs top = searcher.search(nearest, VECTOR_CANDIDATES);
+        var best = new HashMap<String, OwnerWinner>();
+        var fields = searcher.storedFields();
+        for (ScoreDoc hit : top.scoreDocs) {
+            var doc = fields.document(hit.doc, VECTOR_COORDINATES);
+            String owner = doc.get("owner");
+            if (owner == null) { continue; }
+            int ordinal = Integer.parseInt(doc.get("ordinal"));
+            var fieldPosition = doc.getField("position");
+            int position = fieldPosition == null ? -1 : fieldPosition.numericValue().intValue();
+            var candidate = new OwnerWinner(hit.doc, owner, hit.score, position, ordinal);
+            best.merge(owner, candidate, (old, next) -> preferredVector(next, old) ? next : old);
+        }
+        var ordered = new ArrayList<>(best.values());
+        ordered.sort((a, b) -> {
+            int byScore = Float.compare(b.score(), a.score());
+            return byScore != 0 ? byScore : a.key().compareTo(b.key());
+        });
+        var grouped = new LinkedHashMap<Object, MutableGroup>();
+        for (OwnerWinner winner : ordered) {
+            Document identityDoc = identities.computeIfAbsent(winner.key(),
+                    key -> {
+                        try {
+                            return fields.document(messageId(key), COPY_FIELDS);
+                        } catch (IOException e) {
+                            throw new UncheckedIOException(e);
+                        }
+                    });
+            Object identity = groupIdentity(winner.key(), identityDoc);
+            MutableGroup group = grouped.get(identity);
+            if (group == null) {
+                if (grouped.size() >= BRANCH_GROUPS) { continue; }
+                group = new MutableGroup(identity, new LinkedHashSet<>(), winner.key(), winner);
+                grouped.put(identity, group);
+            }
+            group.members().add(winner.key());
+        }
+        List<BranchGroup> result = new ArrayList<>(grouped.size());
+        for (MutableGroup group : grouped.values()) {
+            result.add(new BranchGroup(group.identity(), List.copyOf(group.members()), group.representative(),
+                    group.winner()));
+        }
+        return result;
+    }
+
+    private static boolean preferredVector(OwnerWinner candidate, OwnerWinner current) {
+        if (candidate.score() != current.score()) { return candidate.score() > current.score(); }
+        if (candidate.position() != current.position()) { return candidate.position() < current.position(); }
+        if (candidate.ordinal() != current.ordinal()) { return candidate.ordinal() < current.ordinal(); }
+        return candidate.doc() < current.doc();
+    }
+
+    private static Query chunkFilter(SearchField field, String folderKey, DateRange range, String from) {
+        var builder = new BooleanQuery.Builder();
+        builder.add(new TermQuery(new Term("type", "CHUNK")), BooleanClause.Occur.FILTER);
+        if (field == SearchField.BODY) {
+            builder.add(new TermQuery(new Term("source", "body")), BooleanClause.Occur.FILTER);
+        } else if (field == SearchField.ATTACHMENT_TEXT) {
+            builder.add(new TermQuery(new Term("source", "attachmentText")), BooleanClause.Occur.FILTER);
+        }
+        if (from != null) {
+            builder.add(new TermQuery(new Term("chunkSender", from.strip().toLowerCase(Locale.ROOT))),
+                    BooleanClause.Occur.FILTER);
+        }
+        if (folderKey != null) {
+            builder.add(NumericDocValuesField.newSlowExactQuery("chunkFolder", MailIndex.folderNumber(folderKey)),
+                    BooleanClause.Occur.FILTER);
+        }
+        if (range.present()) {
+            long lower = range.since() == null ? Long.MIN_VALUE : range.since().toEpochMilli();
+            long upper = range.until() == null ? Long.MAX_VALUE : range.until().toEpochMilli();
+            Query dates = range.until() != null && upper == Long.MIN_VALUE
+                    ? new MatchNoDocsQuery() : LongPoint.newRangeQuery("date", lower,
+                    range.until() == null ? upper : upper - 1);
+            builder.add(dates, BooleanClause.Occur.FILTER);
+        }
+        return builder.build();
+    }
+
+    private List<MessageCopy> fusedCopies(List<String> members, String representative,
+                                          Map<String, Document> identities) throws IOException {
+        List<MessageCopy> copies = new ArrayList<>();
+        for (String member : members) {
+            if (member.equals(representative)) { continue; }
+            Document identity = identities.get(member);
+            if (identity == null) {
+                identity = searcher.storedFields().document(messageId(member), COPY_FIELDS);
+                identities.put(member, identity);
+            }
+            String ref = identity.get("ref");
+            copies.add(new MessageCopy(member, ref.substring(0, ref.indexOf('/'))));
+        }
+        return List.copyOf(copies);
     }
 
     public record Entry(String folder, String error, MessageCard card, MailIndex.Catalog catalog) { }

@@ -35,8 +35,12 @@ class MailReprocessCommandTest {
                 """);
     }
 
+    private MailMcpProperties properties() {
+        return new MailMcpProperties(temp.toString(), null, false, "none", "cpu");
+    }
+
     private int run(Supplier<Pandoc> locator, String... args) {
-        return MailReprocessCommand.run(args, new MailMcpProperties(temp.toString(), null),
+        return MailReprocessCommand.run(args, properties(),
                 new PrintStream(output, true, StandardCharsets.UTF_8), locator,
                 key -> "SYNTHETIC_TEST_CREDENTIAL");
     }

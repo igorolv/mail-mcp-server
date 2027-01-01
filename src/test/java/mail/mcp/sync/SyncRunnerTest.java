@@ -1,7 +1,12 @@
 package mail.mcp.sync;
 
 import mail.mcp.config.JsonConfig;
+import mail.mcp.embedding.EmbeddingService;
+import mail.mcp.embedding.TestEmbeddings;
 import mail.mcp.index.MailIndex;
+import mail.mcp.index.MailIndexReader;
+import mail.mcp.index.SearchField;
+import mail.mcp.model.DateRange;
 import mail.mcp.model.LocalFolder;
 import mail.mcp.model.FolderProgress;
 import mail.mcp.model.MessageState;
@@ -63,6 +68,12 @@ class SyncRunnerTest {
 
     private Map<String, String> refs(String folderKey) {
         try (var index = MailIndex.openWriter(connectionDir)) { return index.folderRefs(folderKey); }
+    }
+
+    private Map<String, String> refs(String folderKey, String vectorVersion) {
+        try (var index = MailIndex.openWriter(connectionDir, false, vectorVersion)) {
+            return index.folderRefs(folderKey);
+        }
     }
 
     private static String[] messageRefs(int count) {
@@ -1235,6 +1246,128 @@ class SyncRunnerTest {
         assertThat(source.downloadCalls).isZero();
         assertThat(store().readMeta(key).orElseThrow().labels()).containsExactly("Inbox");
         assertThat(store().readMeta(key).orElseThrow().stableId()).isEqualTo("900");
+    }
+
+    private List<FolderProgress> runEmbedded(EmbeddingService embeddings) {
+        List<FolderProgress> progress = new ArrayList<>();
+        String version = embeddings.enabled() ? embeddings.vectorVersion() : null;
+        try (var index = MailIndex.openWriter(connectionDir, false, version)) {
+            new SyncRunner(store(), index, source, processor(), embeddings).run(progress::add);
+        }
+        return progress;
+    }
+
+    private static byte[] multipartMessage(String subject, String body, String attachment) {
+        return ("MIME-Version: 1.0\r\nSubject: " + subject
+                + "\r\nContent-Type: multipart/mixed; boundary=parts\r\n\r\n"
+                + "--parts\r\nContent-Type: text/plain\r\n\r\n" + body + "\r\n"
+                + "--parts\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=note.txt\r\n\r\n"
+                + attachment + "\r\n--parts--\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    }
+
+    @Test void embeddingFailureKeepsLexicalChunks() throws Exception {
+        Path modelData = connectionDir.resolve("embedding-data");
+        TestEmbeddings.install(modelData, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 4);
+        var backend = new TestEmbeddings.FakeBackend();
+        backend.dimension = 4;
+        var failingCalls = new AtomicInteger();
+        backend.responder = texts -> {
+            if (texts.stream().anyMatch(text -> text.contains("AttachmentBeta"))) {
+                failingCalls.incrementAndGet();
+                throw new IOException("synthetic isolated embedding failure");
+            }
+            return TestEmbeddings.batch(texts, backend.dimension, text -> false);
+        };
+        source.putFolder("inbox", "INBOX", "7", "1", "2");
+        source.putMime("inbox", "1", multipartMessage("First", "FirstBodyAlpha", "AttachmentBeta"));
+        source.putMime("inbox", "2", FakeMailSource.mime("2"));
+        try (var service = TestEmbeddings.create(TestEmbeddings.properties(modelData, TestEmbeddings.MODEL_ID),
+                (dir, spec, device, nativeCache) -> backend)) {
+            service.prepareIndexing();
+            assertThat(runEmbedded(service)).containsExactly(new FolderProgress("INBOX", 2, 0, 0, false, true));
+        }
+        assertThat(failingCalls.get()).isOne();
+        String first = refs("f1", "test-v1").get("1");
+        String second = refs("f1", "test-v1").get("2");
+        try (var reader = MailIndexReader.open(connectionDir).orElseThrow()) {
+            assertThat(reader.search("FirstBodyAlpha", SearchField.BODY, null, 0, 10).hits())
+                    .extracting(hit -> hit.card().key()).containsExactly(first);
+            assertThat(reader.search("AttachmentBeta", SearchField.ATTACHMENT_TEXT, null, 0, 10).hits())
+                    .extracting(hit -> hit.card().key()).containsExactly(first);
+            var lexicalBranch = reader.hybrid("FirstBodyAlpha", SearchField.BODY, null, 0, 10, null,
+                    DateRange.parse(null, null), null, new float[] {1, 0, 0, 0});
+            assertThat(lexicalBranch.totalIsExact()).isFalse();
+            assertThat(lexicalBranch.hits()).anySatisfy(hit -> {
+                assertThat(hit.card().key()).isEqualTo(first);
+                assertThat(hit.snippet()).contains("**FirstBodyAlpha**");
+            });
+            assertThat(reader.passage(first, null, 0, 1).text()).isEqualTo("FirstBodyAlpha");
+            assertThat(reader.passage(first, "1__note.txt", 0, 1).text()).isEqualTo("AttachmentBeta");
+        }
+        try (var directory = org.apache.lucene.store.FSDirectory.open(connectionDir.resolve("index"));
+             var raw = org.apache.lucene.index.DirectoryReader.open(directory)) {
+            var searcher = new org.apache.lucene.search.IndexSearcher(raw);
+            var nearest = searcher.search(new org.apache.lucene.search.KnnFloatVectorQuery("vector",
+                    new float[] {1, 0, 0, 0}, 10), 10);
+            assertThat(nearest.scoreDocs).isNotEmpty();
+            var owners = java.util.Arrays.stream(nearest.scoreDocs).map(hit -> {
+                try { return raw.storedFields().document(hit.doc).get("owner"); }
+                catch (IOException e) { throw new UncheckedIOException(e); }
+            }).toList();
+            assertThat(owners).containsOnly(second).doesNotContain(first);
+            assertThat(searcher.count(new org.apache.lucene.search.TermQuery(
+                    new org.apache.lucene.index.Term("owner", first)))).isEqualTo(3); // MESSAGE + 2 CHUNK
+            assertThat(searcher.count(new org.apache.lucene.search.TermQuery(
+                    new org.apache.lucene.index.Term("owner", second)))).isEqualTo(2); // MESSAGE + 1 CHUNK
+        }
+    }
+
+    @Test void unchangedSyncDoesNotRetryEmbedding() throws Exception {
+        Path modelData = connectionDir.resolve("embedding-data-no-retry");
+        TestEmbeddings.install(modelData, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 4);
+        var backend = new TestEmbeddings.FakeBackend();
+        backend.dimension = 4;
+        var calls = new AtomicInteger();
+        backend.responder = texts -> {
+            calls.incrementAndGet();
+            throw new IOException("synthetic isolated embedding failure");
+        };
+        source.putFolder("inbox", "INBOX", "7", "1");
+        source.putMime("inbox", "1", multipartMessage("Retry", "FailureOnlyBody", "FailureOnlyAttachment"));
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(SyncRunner.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try (var service = TestEmbeddings.create(TestEmbeddings.properties(modelData, TestEmbeddings.MODEL_ID),
+                (dir, spec, device, nativeCache) -> backend)) {
+            service.prepareIndexing();
+            runEmbedded(service);
+            assertThat(calls.get()).as("one attempt for the failed message, no retry").isOne();
+            var warnings = appender.list.stream()
+                    .filter(event -> event.getLevel() == ch.qos.logback.classic.Level.WARN).toList();
+            assertThat(warnings).hasSize(1);
+            assertThat(warnings.getFirst().getFormattedMessage())
+                    .contains("indexed its chunks without vectors")
+                    .doesNotContain("FailureOnlyBody", "FailureOnlyAttachment", "Retry");
+            int documentsBefore;
+            try (var directory = org.apache.lucene.store.FSDirectory.open(connectionDir.resolve("index"));
+                 var raw = org.apache.lucene.index.DirectoryReader.open(directory)) {
+                documentsBefore = raw.numDocs();
+            }
+            source.resetCounts();
+            runEmbedded(service);
+            assertThat(source.downloadCalls).isZero();
+            assertThat(calls.get()).as("an empty delta does not retry a failed embedding").isOne();
+            assertThat(appender.list.stream()
+                    .filter(event -> event.getLevel() == ch.qos.logback.classic.Level.WARN)).hasSize(1);
+            try (var directory = org.apache.lucene.store.FSDirectory.open(connectionDir.resolve("index"));
+                 var raw = org.apache.lucene.index.DirectoryReader.open(directory)) {
+                assertThat(raw.numDocs()).as("no duplicate chunks").isEqualTo(documentsBefore);
+            }
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
 }

@@ -7,6 +7,8 @@ import mail.mcp.api.SenderFolderInfo;
 import mail.mcp.api.SenderInfo;
 import mail.mcp.api.SummarizeSendersResult;
 import mail.mcp.connections.ConnectionRegistry;
+import mail.mcp.embedding.EmbeddingService;
+import mail.mcp.embedding.ModelUnavailableException;
 import mail.mcp.index.MailIndexReader;
 import mail.mcp.index.SearchField;
 import mail.mcp.model.SearchResults;
@@ -23,6 +25,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
+import java.util.function.UnaryOperator;
 
 /** Local search only; never resolves a source or requires pandoc. */
 @Service
@@ -31,25 +34,41 @@ public class SearchTools {
     private final ConnectionRegistry registry;
     private final ObjectMapper mapper;
     private final SecretRedactor redactor;
+    private final EmbeddingService embeddings;
 
     public SearchTools(ConnectionRegistry registry, ObjectMapper mapper) {
-        this(registry, mapper, new SecretRedactor(false));
+        this(registry, mapper, new SecretRedactor(false), EmbeddingService.disabled());
+    }
+
+    public SearchTools(ConnectionRegistry registry, ObjectMapper mapper, SecretRedactor redactor) {
+        this(registry, mapper, redactor, EmbeddingService.disabled());
+    }
+
+    public SearchTools(ConnectionRegistry registry, ObjectMapper mapper, EmbeddingService embeddings) {
+        this(registry, mapper, new SecretRedactor(false), embeddings);
     }
 
     @Autowired
-    public SearchTools(ConnectionRegistry registry, ObjectMapper mapper, SecretRedactor redactor) {
+    public SearchTools(ConnectionRegistry registry, ObjectMapper mapper, SecretRedactor redactor,
+                       EmbeddingService embeddings) {
         this.registry = registry;
         this.mapper = mapper;
         this.redactor = redactor;
+        this.embeddings = embeddings;
     }
 
     public SearchResult search(String connection, String query, String field, String folder, Integer offset, Integer limit) {
-        return search(connection, query, field, folder, offset, limit, null, null);
+        return search(connection, query, field, folder, offset, limit, null, null, null, null);
     }
 
     public SearchResult search(String connection, String query, String field, String folder, Integer offset, Integer limit,
                                String since, String until) {
-        return search(connection, query, field, folder, offset, limit, since, until, null);
+        return search(connection, query, field, folder, offset, limit, since, until, null, null);
+    }
+
+    public SearchResult search(String connection, String query, String field, String folder, Integer offset, Integer limit,
+                               String since, String until, String from) {
+        return search(connection, query, field, folder, offset, limit, since, until, from, null);
     }
 
     public SummarizeSendersResult summarizeSenders(String connection, String groupBy, String query, String field, String folder,
@@ -77,8 +96,11 @@ public class SearchTools {
             "and synonyms may be missed. If results are sparse, try fewer words, other forms, synonyms " +
             "or the other language in separate calls. An empty result does not prove the mail is absent: " +
             "only synced, indexed content is searched.\n\n" +
+            "Hybrid search covers at most 100 message groups and its total is not exact " +
+            "(totalIsExact=false); semantic-only snippets are plain context. When hybrid is " +
+            "unavailable, an omitted mode falls back to lexical search.\n\n" +
             "Read a hit with getMessage using the same connection and the hit's key. Snippets mark " +
-            "matches as **word**. Pass chunk=snippetChunk when present. If a hit has " +
+            "lexical matches as **word**. Pass chunk=snippetChunk when present. If a hit has " +
             "snippetAttachmentFile, read that attachment with getAttachment using the same connection, " +
             "the hit's key and file=snippetAttachmentFile. Recognized copies are returned once; copies " +
             "lists other matching keys and folders. total and paging count these groups.",
@@ -113,17 +135,38 @@ public class SearchTools {
                     required = false) String until,
             @McpToolParam(description = "Only messages from this one complete sender address, ignoring case. " +
                     "Combines with query and field, for example from=user@example.com, query=receipt, field=subject",
-                    required = false) String from) {
+                    required = false) String from,
+            @McpToolParam(description = "Search mode: lexical (word search) or hybrid (word + semantic " +
+                    "search). Omit to choose automatically: hybrid for a content query when available, " +
+                    "otherwise lexical. Hybrid requires a nonblank query and field any, body or " +
+                    "attachmentText", required = false) String mode) {
         long start = System.nanoTime();
         try {
             var range = DateRange.parse(since, until);
             checkFrom(from);
+            if (mode != null && !mode.equals("lexical") && !mode.equals("hybrid")) {
+                throw new IllegalArgumentException("mode must be lexical or hybrid");
+            }
             if (((query == null || query.isBlank()) && !range.present() && from == null) || (query != null && query.length() > 1_000)) {
                 throw new IllegalArgumentException("query must be nonblank and at most 1000 characters");
             }
             var group = SearchField.of(field);
             if (offset != null && offset < 0) { throw new IllegalArgumentException("offset must be nonnegative"); }
             if (limit != null && limit < 1) { throw new IllegalArgumentException("limit must be positive"); }
+            boolean hybridRequested = "hybrid".equals(mode);
+            if (hybridRequested) {
+                if (!embeddings.enabled()) {
+                    throw new IllegalArgumentException("Hybrid search needs an embedding model; set "
+                            + "MAIL_MCP_EMBEDDING_MODEL or use mode=lexical");
+                }
+                if (query == null || query.isBlank()) {
+                    throw new IllegalArgumentException("Hybrid search requires a nonblank query");
+                }
+                if (group != SearchField.ANY && group != SearchField.BODY && group != SearchField.ATTACHMENT_TEXT) {
+                    throw new IllegalArgumentException("Hybrid search supports field any, body or attachmentText; "
+                            + "use mode=lexical for " + group.id());
+                }
+            }
             int position = offset == null ? 0 : offset;
             int size = limit == null ? 20 : Math.min(limit, 100);
             var definition = registry.definition(connection);
@@ -136,8 +179,31 @@ public class SearchTools {
                     throw new IllegalStateException("The index was built by an older version; " +
                             "run 'mail-reindex <connection>' in a terminal or start a sync to rebuild it");
                 }
-                var results = reader == null ? new SearchResults(0, List.of())
-                        : reader.search(query, group, folder, position, size, redactor.enabled() ? redactor::text : null, range, from);
+                UnaryOperator<String> outputText = redactor.enabled() ? redactor::text : null;
+                boolean defaultHybrid = mode == null && embeddings.enabled() && query != null && !query.isBlank()
+                        && (group == SearchField.ANY || group == SearchField.BODY || group == SearchField.ATTACHMENT_TEXT);
+                SearchResults results;
+                if (reader == null) {
+                    results = hybridRequested ? new SearchResults(0, List.of(), "hybrid", false)
+                            : new SearchResults(0, List.of(), "lexical", true);
+                } else if ("lexical".equals(mode)) {
+                    results = reader.search(query, group, folder, position, size, outputText, range, from);
+                } else if (hybridRequested || defaultHybrid) {
+                    try {
+                        String expected = embeddings.vectorVersion();
+                        String actual = reader.vectorVersion();
+                        if (expected == null || !expected.equals(actual)) {
+                            throw new ModelUnavailableException(versionProblem(embeddings, expected, actual));
+                        }
+                        float[] vector = embeddings.queryVector(query);
+                        results = reader.hybrid(query, group, folder, position, size, outputText, range, from, vector);
+                    } catch (ModelUnavailableException e) {
+                        if (hybridRequested) { throw new IllegalArgumentException(e.getMessage(), e); }
+                        results = reader.search(query, group, folder, position, size, outputText, range, from);
+                    }
+                } else {
+                    results = reader.search(query, group, folder, position, size, outputText, range, from);
+                }
                 var hits = results.hits().stream().map(hit -> {
                     var c = hit.card();
                     return new SearchHitInfo(c.key(), c.folderKey(), c.date(), redactor.text(c.from()), redactor.text(c.subject()),
@@ -149,12 +215,25 @@ public class SearchTools {
                 }).toList();
                 Integer next = (long) position + hits.size() < results.total() ? position + hits.size() : null;
                 ToolLogger.completed(log, "search", start);
-                return new SearchResult(definition.name(), query == null || query.isBlank() ? null : redactor.text(query), group.id(), folder, results.total(), position, next, hits, range.since(), range.until(), redactor.text(from));
+                return new SearchResult(definition.name(), query == null || query.isBlank() ? null : redactor.text(query),
+                        group.id(), folder, results.total(), position, next, hits, range.since(), range.until(),
+                        redactor.text(from), results.mode(), results.totalIsExact());
             }
         } catch (RuntimeException e) {
             ToolLogger.failed(log, "search", start, e.getClass().getSimpleName());
             throw e;
         }
+    }
+
+    private static String versionProblem(EmbeddingService embeddings, String expected, String actual) {
+        if (actual == null) {
+            return "The index has no vectors for the selected embedding model '" + embeddings.modelId()
+                    + "' (expected vector version '" + expected + "'); run 'mail-reindex <connection>' in "
+                    + "a terminal to rebuild it, or use mode=lexical";
+        }
+        return "The index was built with vector version '" + actual + "' but the selected model '"
+                + embeddings.modelId() + "' expects '" + expected + "'; run 'mail-reindex <connection>' in a "
+                + "terminal to rebuild it, or use mode=lexical";
     }
 
     @McpTool(description = "Count locally synced messages by sender address or domain in one connection, " +

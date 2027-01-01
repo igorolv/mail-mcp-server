@@ -4,6 +4,7 @@ How the `search`, `summarizeSenders`, `listMessages` and `getThread` tools find 
 forms. The agent calls these tools itself; this page explains what to expect from them.
 
 - [Queries](#queries)
+- [Search modes](#search-modes)
 - [Fields](#fields)
 - [Dates](#dates)
 - [Results and snippets](#results-and-snippets)
@@ -35,6 +36,36 @@ Search runs on the local Lucene index of one connection; it never contacts the m
   rather than a query such as `from:user@example.com`.
 - **Case** does not matter, and `ё` matches `е`.
 - A query has at most 1,000 characters.
+
+## Search modes
+
+`search` accepts optional `mode` = `lexical` or `hybrid`, and returns the effective `mode` and
+`totalIsExact` at result level.
+
+- **Default:** with `mode` omitted, search uses `hybrid` when local vectors are enabled, the query
+  is nonblank and `field` is `any` (the default), `body` or `attachmentText`. Date-only, filter-only
+  and metadata searches (`subject`, `from`, `to`, `attachmentName`, `label`) use `lexical`.
+- **Lexical:** IT-33 word search with exact totals, filter-only behavior and pages over all matching
+  groups. `totalIsExact` is `true`. `summarizeSenders` is always lexical.
+- **Hybrid:** one BM25 branch and one local vector branch over one committed snapshot of the index.
+  Source, folder, sender and date filters apply directly to eligible chunks in the vector branch;
+  the lexical branch is never restricted to chunks with vectors, so metadata-only matches remain
+  eligible. Each branch takes the best hit per owner, groups matching copies, and keeps up to 100
+  groups. The branches are fused by copy-group identity with reciprocal rank fusion
+  (`1 / (20 + rank)` summed over present branches). The result keeps at most 100 groups; `total` is
+  the bounded set size before paging and `totalIsExact` is `false`.
+- **Explicit hybrid** requires an enabled local model, a nonblank query and field `any`, `body` or
+  `attachmentText`; `vector` and other mode names are rejected. Invalid requests and missing or
+  incompatible model files return an actionable error.
+- **Fallback:** when an omitted mode would use hybrid but the model is missing, corrupt,
+  incompatible with the index or cannot initialize, search falls back to the full lexical search on
+  a readable index: `mode=lexical`, `totalIsExact=true`, normal exact paging and the same hits as
+  explicit lexical. Explicit `hybrid` reports the problem instead. Search never downloads or
+  repairs model files.
+- A hybrid hit's score is its fused rank score. A passage won by the lexical branch keeps
+  highlighted `**word**` snippets; a passage won by the vector branch shows plain safe context
+  without invented highlights. Both keep `snippetChunk`, attachment lookup identifiers and the
+  normal per-chunk reading tools. Vectors and formatted model inputs are never returned.
 
 ## Fields
 
@@ -87,15 +118,17 @@ hold something important, so ask the agent to read more if the review needs to b
 ## Results and snippets
 
 `search` returns pages of message cards: key, folder, date, sender, subject, attachment flag,
-score and a snippet with the matches in `**bold**`. Pages default to 20 cards, at most 100;
-`total` is exact and `nextOffset` gives the next page. Repeat the same search arguments with
-`offset` set to `nextOffset`; a null `nextOffset` means there are no more pages.
+score and a snippet with the matches in `**bold**` for lexical passages. Pages default to 20 cards,
+at most 100; `nextOffset` gives the next page. Repeat the same search arguments with `offset` set
+to `nextOffset`; a null `nextOffset` means there are no more pages. Lexical `total` is exact;
+hybrid `total` is the bounded final set size and `totalIsExact` is `false`.
 
 For text search, the highest BM25 score for each message wins. Repeated matches in other
 chunks do not add to the score. Metadata-only matches have no passage coordinates.
 A passage hit includes `snippetChunk` and may include a heading path (`breadcrumb`).
 An attachment hit also gives `snippetAttachmentFile` for lookup and `snippetAttachmentName`
-for display. The snippet may show only part of a match.
+for display. The snippet may show only part of a match. Hybrid passages won by vectors show plain
+context from the winning chunk, so a snippet need not contain the query words.
 
 For example, suppose `search` returns the following fields for a hit on connection `work`.
 
@@ -213,5 +246,8 @@ For example, `договор` and `договоры` share a stem. Use
 - The stemmer sometimes joins different names (`Тестову` matches `Тестова`).
 - The agent should retry with other forms, synonyms or the other language before concluding that
   a message does not exist; the `search` tool description tells it so.
+- Hybrid search returns at most 100 message groups and requests a fixed nearest-neighbor candidate
+  list; a very large single message can crowd other messages out of the vector branch. Hybrid
+  totals are bounded, not exact. A nearest neighbor need not be relevant.
 - Synthetic search quality and accepted limitations are recorded in
   [the control-set baseline](tools-agent.md#search).

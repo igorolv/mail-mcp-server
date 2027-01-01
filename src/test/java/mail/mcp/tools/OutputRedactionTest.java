@@ -5,6 +5,8 @@ import mail.mcp.connections.AuthKind;
 import mail.mcp.connections.ConnectionDefinition;
 import mail.mcp.connections.ConnectionRegistry;
 import mail.mcp.connections.ConnectionType;
+import mail.mcp.embedding.EmbeddingService;
+import mail.mcp.embedding.TestEmbeddings;
 import mail.mcp.index.MailIndex;
 import mail.mcp.mime.MimeReader;
 import mail.mcp.model.FolderProgress;
@@ -292,6 +294,62 @@ class OutputRedactionTest {
         assertThat(mapper.readTree(mapper.writeValueAsString(search)).at("/hits/0/copies/0/key").asString()).isEqualTo(token);
         assertThat(mapper.readTree(mapper.writeValueAsString(thread)).at("/messages/0/copies/0/folder").asString()).isEqualTo(token);
         assertUnchanged(before);
+    }
+
+    @Test void filtersSemanticPassageBeforeShortening() throws Exception {
+        Path contextDir = dir.resolve("semantic");
+        Path modelData = contextDir.resolve("model-data");
+        TestEmbeddings.install(modelData, TestEmbeddings.MODEL_ID, "test-v1", 4096, 1, 1);
+        var backend = new TestEmbeddings.FakeBackend();
+        backend.dimension = 4;
+        backend.responder = texts -> {
+            float[][] vectors = new float[texts.size()][];
+            for (int i = 0; i < texts.size(); i++) { vectors[i] = new float[] {1, 0, 0, 0}; }
+            return new mail.mcp.embedding.EmbeddingBackend.Batch(vectors, new boolean[texts.size()]);
+        };
+        var contextStore = new MessageStore(contextDir, mapper);
+        String contextKey = contextStore.newKey();
+        String file = "1__" + SECRET + ".txt";
+        String text = "A".repeat(240) + " Password: \"" + SECRET + "\" " + "Filler sentence. ".repeat(30);
+        var attachment = new mail.mcp.model.AttachmentInfo(file, "Password: \"" + SECRET + "\".txt", "text/plain", 1,
+                null, false, null, null);
+        var message = new mail.mcp.model.MailMessage("Subject", List.of(new mail.mcp.model.Address(null, "user@example.com")),
+                null, null, Instant.parse("2026-10-26T00:00:00Z"), "<semantic>", null, null, List.of(attachment));
+        var meta = new MessageMeta(contextKey, "f1", "INBOX", contextKey, 0, null, Instant.now(),
+                MessageState.CONVERTED, null);
+        try (var index = MailIndex.openWriter(contextDir, false, "test-v1")) {
+            index.put(meta, message, List.of(new mail.mcp.model.MailChunk(file, 0, "Appendix", text)),
+                    List.of(new float[] {1, 0, 0, 0}));
+            index.commit();
+        }
+        var contextRegistry = new ConnectionRegistry(List.of(new ConnectionDefinition("local", null,
+                ConnectionType.IMAP, AuthKind.APP_PASSWORD, null, null, contextDir, null)),
+                definition -> { throw new AssertionError("no mailbox access"); });
+        try (var embeddings = TestEmbeddings.create(TestEmbeddings.properties(modelData, TestEmbeddings.MODEL_ID),
+                (d, spec, device, nativeCache) -> backend)) {
+            var raw = new SearchTools(contextRegistry, mapper, embeddings)
+                    .search("local", "zsemanticz", "attachmentText", null, null, null);
+            var filtered = new SearchTools(contextRegistry, mapper, redactor, embeddings)
+                    .search("local", "zsemanticz", "attachmentText", null, null, null);
+            assertThat(raw.mode()).isEqualTo("hybrid");
+            assertThat(filtered.mode()).isEqualTo("hybrid");
+            assertThat(filtered.total()).isEqualTo(raw.total()).isOne();
+            assertThat(filtered.offset()).isEqualTo(raw.offset());
+            assertThat(filtered.totalIsExact()).isEqualTo(raw.totalIsExact());
+            var rawHit = raw.hits().getFirst();
+            var hit = filtered.hits().getFirst();
+            assertThat(hit.key()).isEqualTo(rawHit.key()).isEqualTo(contextKey);
+            assertThat(hit.score()).isEqualTo(rawHit.score());
+            assertThat(hit.snippetChunk()).isEqualTo(rawHit.snippetChunk()).isZero();
+            assertThat(rawHit.snippet()).contains(SECRET);
+            assertThat(hit.snippet()).contains("[redacted:password]").doesNotContain(SECRET)
+                    .doesNotContain("**").hasSizeLessThanOrEqualTo(301);
+            assertThat(hit.snippetAttachmentFile()).isEqualTo(rawHit.snippetAttachmentFile()).isEqualTo(file)
+                    .contains(SECRET);
+            assertThat(rawHit.snippetAttachmentName()).contains(SECRET);
+            assertThat(hit.snippetAttachmentName()).doesNotContain(SECRET).isEqualTo(redactor.text(rawHit.snippetAttachmentName()));
+            assertThat(hit.breadcrumb()).isEqualTo("Appendix");
+        }
     }
 
 }

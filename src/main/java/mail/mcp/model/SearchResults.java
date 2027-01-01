@@ -2,5 +2,7 @@ package mail.mcp.model;
 
 import java.util.List;
 
-/** Exact total and one page of local search hits. */
-public record SearchResults(int total, List<SearchHit> hits) { }
+/** Total, one page of local search hits and the effective mode. */
+public record SearchResults(int total, List<SearchHit> hits, String mode, boolean totalIsExact) {
+    public SearchResults(int total, List<SearchHit> hits) { this(total, hits, "lexical", true); }
+}

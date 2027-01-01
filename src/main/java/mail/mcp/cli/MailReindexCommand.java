@@ -5,6 +5,8 @@ import mail.mcp.config.MailMcpProperties;
 import mail.mcp.connections.ConnectionsLoader;
 import mail.mcp.convert.Pandoc;
 import mail.mcp.convert.PandocException;
+import mail.mcp.embedding.EmbeddingService;
+import mail.mcp.embedding.ModelUnavailableException;
 import mail.mcp.index.IndexLockedException;
 import mail.mcp.index.MailIndex;
 import mail.mcp.mime.MimeReader;
@@ -30,9 +32,15 @@ public final class MailReindexCommand {
         if (System.getProperty("logback.configurationFile") == null) {
             System.setProperty("logback.configurationFile", "logback-cli.xml");
         }
+        final MailMcpProperties properties;
         try {
-            return run(args, MailMcpProperties.fromEnvironment(System::getenv), System.out,
-                    Pandoc::locate, System::getenv);
+            properties = MailMcpProperties.fromEnvironment(System::getenv);
+        } catch (IllegalArgumentException e) {
+            System.out.println("RESULT: FAILED (" + e.getMessage() + ")");
+            return 2;
+        }
+        try {
+            return run(args, properties, System.out, Pandoc::locate, System::getenv);
         } catch (RuntimeException e) {
             System.out.println("RESULT: FAILED (unexpected local error; details withheld)");
             return 1;
@@ -41,6 +49,16 @@ public final class MailReindexCommand {
 
     static int run(String[] args, MailMcpProperties properties, PrintStream out,
                    Supplier<Pandoc> pandocLocator, UnaryOperator<String> env) {
+        try (var embeddings = properties.embeddingService()) {
+            return run(args, properties, out, pandocLocator, env, embeddings);
+        } catch (IllegalArgumentException e) {
+            out.println("RESULT: FAILED (" + e.getMessage() + ")");
+            return 2;
+        }
+    }
+
+    static int run(String[] args, MailMcpProperties properties, PrintStream out,
+                   Supplier<Pandoc> pandocLocator, UnaryOperator<String> env, EmbeddingService embeddings) {
         if (args.length != 1 || List.of("--help", "-h").contains(args[0])) {
             out.println("Usage: java -jar mail-mcp-server.jar mail-reindex <connection>");
             out.println("Offline; rebuilds the index from messages already on disk.");
@@ -67,13 +85,22 @@ public final class MailReindexCommand {
                 out.println("RESULT: FAILED (pandoc not found; install pandoc and put it on PATH)");
                 return 2;
             }
-            try (var index = MailIndex.openWriter(selected.connectionDir(), true)) {
+            if (embeddings.enabled()) { embeddings.prepareIndexing(); }
+            String version = embeddings.enabled() ? embeddings.vectorVersion() : null;
+            try (var index = MailIndex.openWriter(selected.connectionDir(), true, version)) {
                 var store = new MessageStore(selected.connectionDir(), new JsonConfig().mailMcpObjectMapper());
-                SyncRunner.restore(store, index, new MessageProcessor(store, pandoc, out::println), indexed -> {
-                    count[0] = indexed;
-                    if (indexed % 1_000 == 0) { out.println("  " + indexed + " messages indexed"); }
-                });
+                var stats = SyncRunner.restore(store, index,
+                        new MessageProcessor(store, pandoc, out::println), embeddings, indexed -> {
+                            count[0] = indexed;
+                            if (indexed % 1_000 == 0) { out.println("  " + indexed + " messages indexed"); }
+                        });
+                if (embeddings.enabled()) {
+                    out.println("  Embedded " + stats.embedded() + " chunks (" + stats.truncated() + " truncated)");
+                }
             }
+        } catch (ModelUnavailableException e) {
+            out.println("RESULT: FAILED (" + e.getMessage() + ")");
+            return 1;
         } catch (IndexLockedException e) {
             out.println("RESULT: FAILED (" + e.getMessage() + ")");
             return 5;
