@@ -39,7 +39,7 @@ in section 3.
 | 2026-10-24 | П6. Java 25, Spring Boot `4.2.0`, Spring AI `2.1.1` | The 2.1 line was chosen deliberately |
 | 2026-10-24 | П7. Short cards in lists and search; message and attachment content through separate, chunked calls | An approach from the best servers studied (RT-01) |
 | 2026-10-24 | П9. Search: Lucene 10.x, `RussianAnalyzer`, a separate English field, unstemmed fields for addresses and filenames | SQLite FTS5 has no Russian stemmer (RT-06) |
-| 2026-10-24 | П12. Embeddings are outside the MVP. See Д42 for the planned optional vector search | BM25 is enough to start (RT-07) |
+| 2026-10-24 | П12. Embeddings are outside the MVP. Superseded by Д42 (local ONNX embeddings and hybrid search enabled by default in `0.2.0`) | BM25 was enough to start (RT-07) |
 | 2026-10-24 | П13. Mail access through tools only; MCP resources `mail://<connection>/message/<key>` and `resource_link` in responses (Д14) rejected (2026-10-27) | Client resource support is incomplete (RT-10), and `resource_link` support is unconfirmed; tools already read messages and attachments in chunks with secret filtering; users do not know message keys, making manual attachment inconvenient; `resources/read` returns the whole object and would need its own limits and filter |
 | 2026-10-25 | Implement Gmail OAuth2 | User decision |
 | 2026-10-25 | No SQLite: metadata in `meta.json`, cursors in `folders.json`, Lucene for both catalog and search | A database is unnecessary |
@@ -102,6 +102,10 @@ in section 3.
 | 2027-01-01 | Д42. Batch embedding inputs only within a single message, not across messages. Confirmed after RT-14. | Preserves the per-message sync loop, commit cadence and isolated error handling; RT-14 measured 52.5 short chunks/s at `batch = 1`, well above mailbox download and Pandoc conversion rates. |
 | 2027-01-01 | Д42. Store vectors with Lucene's default `KnnFloatVectorField` (`float32`, cosine) without quantization or a custom codec. | Keep the index implementation simple and lossless; quantization can be introduced later with a `vectorVersion` bump if index size becomes an issue. |
 | 2027-01-01 | Д42. Keep `listConnections` and `syncStatus` unchanged; do not add vector status or reindex flags to them. | Keep `listConnections` free of index I/O and avoid expanding tool schemas; `sync`, `mail-reprocess` and `search` already surface incompatibility. |
+| 2027-01-01 | Move embedding model preparation out of synchronous MCP `sync` startup into background sync (`preparingModel` phase) and report bounded phase `progress` (`completed`, `total`, `unit`) in `sync-status.json` and `syncStatus`. | Avoids blocking `sync` during a 143 MB model download and gives clients visibility into long schema-6 reindexing and downloads. |
+| 2027-01-01 | Strip nested email HTML layout tables, hidden preheaders, tracking pixels and empty links via bundled Pandoc Lua filters (`html-cleanup.lua` for HTML, `tables.lua` for all formats), with no user-supplied Lua filters. | Email HTML layout tables produced `[TABLE]` blobs and excessive truncation on real mail; keeping filters built-in avoids executing custom user scripts. |
+| 2027-01-02 | Lower default `chunking.max-chars` from `16000` to `4096` and print CLI progress every 100 messages. | On real Gmail (827 messages), reduced truncated chunks from 8.2% to 0.08% and shortened CPU indexing time from 15 min 46 s to 13 min 19 s while improving passage granularity. |
+| 2027-01-02 | Keep FP32 `user2-small` as the default built-in model rather than switching to an INT8 quantized export. | Avoids hosting or maintaining a separate quantized export and any quality regression; CPU indexing speed at `chunking.max-chars = 4096` is acceptable. |
 
 ## 3. Agent proposals and implementation choices
 

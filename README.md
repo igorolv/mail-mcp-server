@@ -16,7 +16,7 @@ attachments to Markdown on your machine, builds a Lucene index with hybrid full-
 local semantic (vector) search, and answers the agent from that copy, so text inside PDF, Office
 and ZIP attachments is searchable in Russian and English.
 
-**[What's new in 0.1.2](.github/release-notes/v0.1.2.md)**
+**[What's new in 0.2.0](.github/release-notes/v0.2.0.md)**
 
 Developed and tested on Windows. End-to-end checks have covered Exchange 2013 (about 8,000
 messages), Mail.ru (about 34,000 messages) and Gmail with an app password.

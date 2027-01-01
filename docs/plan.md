@@ -13,13 +13,14 @@ version `0.1.0`. Related documents:
 
 Discussion history is in git history.
 
-**Release target (2026-12-31): [0.1.2](../.github/release-notes/v0.1.2.md).**
+**Release target (2027-01-02): [0.2.0](../.github/release-notes/v0.2.0.md).**
 All three user mailboxes work: corporate Exchange (EWS), Mail.ru and Gmail
 (IMAP). Implemented:
 
-- full and incremental synchronization;
-- messages and attachments on disk, with bodies and attachment text in Markdown;
-- search with Russian and English morphology, including attachment text;
+- full and incremental synchronization with non-blocking model preparation and live phase progress;
+- original messages and attachments on disk, with in-memory Markdown conversion (including Pandoc HTML table cleanup);
+- passage-level Lucene index (schema 6) with hybrid BM25 and local ONNX semantic search (`user2-small` default, CPU or optional CUDA, manual local models, `none` opt-out) across Russian and English, including attachment text;
+- per-chunk reading of bodies and attachments (`chunk`, `nextChunk`, `snippetChunk`) with heading breadcrumbs;
 - the offline `mail-analyze` command for Russian stems and stop words;
 - date filters in search and message lists, and date-only search;
 - local conversations across folders of one connection;
@@ -43,9 +44,9 @@ issues; the user moves the ones taken into a version to section 4.
 A local MCP server (stdio or Streamable HTTP) through which an AI agent (Claude Code, opencode, Codex, etc.) reads
 several mailboxes: corporate Exchange over EWS, Mail.ru and Gmail over IMAP. The server:
 
-- downloads messages unchanged (`.eml`);
-- saves attachments as files and converts bodies and attachments to Markdown;
-- builds a local Lucene index;
+- downloads messages unchanged (`.eml`) and extracts original attachment files;
+- converts bodies and attachments to Markdown in memory and splits them into passages;
+- builds a local Lucene index with BM25 and optional local ONNX embeddings;
 - answers the agent from local data only.
 
 The server writes nothing to the mailbox. It follows the sibling projects:
@@ -64,14 +65,6 @@ Implemented and accepted through offline verification; the user runs the checks.
 in [results.md](results.md) and remove the corresponding row here once all its checks pass;
 when only part passes, retain only the remaining checks. The one check required before publishing
 `0.1.0` has passed (2026-11-01, [results.md](results.md)); the remaining checks happen during use.
-
-**Planned upgrade for Д42.** Once IT-33 ships, rebuild the index from saved originals
-with `mail-reindex <connection>` or the normal schema rebuild on sync. Keep existing
-metadata and cursors. No mandatory `mail-reprocess` or archive migration. Old Markdown
-files are ignored. Missing originals can prevent recovery of their text. Update clients
-to read by chunk. After IT-35, vectors default to enabled. Use `MAIL_MCP_EMBEDDING_MODEL=none`
-for lexical-only indexing. Changing the model, switching vectors on or off or changing the vector version requires
-`mail-reindex <connection>` for each affected index. These steps do not apply to the released version.
 
 For existing non-Gmail IMAP data, the first sync after Д32 can refresh labels on many messages:
 previously unknown labels become known lists, including empty lists. This reads saved content to
@@ -101,11 +94,9 @@ runs do not repeat that work. The measured Mail.ru runs are in
 | Passwords from Windows Credential Manager and password managers (`docs/connections.md`) | `windowsCredential`: replace `passwordCommand` with `"windowsCredential": "mail-mcp/<name>"`, run `mail-sync` for `work` and `mailru`, then restart the MCP server and run `sync` and `syncStatus`. `passwordCommand` in `mail-sync` for EWS is already verified ([results.md, section 1](results.md#1-corporate-exchange)); server use and specific password managers: to verify | 2026-10-27; 702 tests, 1 expected skip, 0 failures |
 | Sync resilience to transient local storage failures, Д38 (`docs/tools-agent.md`, `docs/storage-agent.md`) | On the next real `mail-sync <connection>`, a run that would previously have aborted finishes; if the retries do not help, the log has `Local storage error while …; retrying:` lines and a full stack trace (`mail-sync`: `Sync failed` on stderr; MCP server: `Background sync failed` in the log), and `syncStatus` reports `completed`, `failed` or `interrupted` rather than `running` in every client project | 2026-11-12; 761 tests, 1 expected skip, 0 failures |
 | Docker image, Д35 (`docs/clients.md`) | Optional: in a separate data directory with a password from `${VAR}`, run `mail-sync <connection>` through `ghcr.io/igorolv/mail-mcp-server` and confirm sign-in, downloads and conversion. Offline, a locally built image started, answered `listConnections` and `syncStatus` and wrote its log to the mounted directory | 2026-11-14; offline image check |
+| Hybrid vector indexing on Exchange and Mail.ru, and NVIDIA CUDA execution, Д42 (`docs/storage-agent.md`, `docs/search.md`) | Gmail full CPU indexing, incremental sync and hybrid search passed ([results.md, section 2](results.md#2-mailru-and-gmail)), and a partial Exchange reindex with clean interruption passed ([results.md, section 1](results.md#1-corporate-exchange)). Remaining: complete schema-6 vector reindex on `work` and `mailru`, and optional NVIDIA CUDA check on a GPU host | 2027-01-02; 808 passed, 1 opt-in real-model skip, 0 failures |
 
 ## 3. Design
-
-Sections 3.1–3.2 describe the released flow. The [planned Д42 design](storage-agent.md#planned-chunk-index)
-keeps that order and stores extracted text in Lucene.
 
 Principles and data flow. Details are in the engineering documents (section 3.3).
 
@@ -114,12 +105,15 @@ Principles and data flow. Details are in the engineering documents (section 3.3)
 1. **The disk is the complete copy.** Each message has its own directory:
    - `message.eml` — exactly as delivered by the server;
    - `meta.json` — information absent from `.eml`: folder, remote reference, state;
-   - `body.md` — the body;
-   - attachments as files, each with its text in `<file>.md` alongside it.
-2. **Lucene is a derived index.** One index per connection serves as both catalog and search.
-   It can be rebuilt from disk without the network (`mail-reindex`). The schema version is stored
-   in commit data; an incompatible index is recreated when
-   the writer opens.
+   - original attachment files under `attachments/`.
+   Body and attachment Markdown is generated in memory and stored as passages in Lucene rather than
+   as `.md` files on disk.
+2. **Lucene is a derived index.** One index per connection serves as both catalog (`MESSAGE`
+   documents) and chunked hybrid search (`CHUNK` documents with BM25 fields and optional local
+   ONNX cosine vectors). It can be rebuilt from disk without the network (`mail-reindex`). The
+   schema version, `chunkMaxChars` (when non-legacy) and `vectorVersion` are stored in commit data;
+   an incompatible schema is recreated when the writer opens, while vector or chunk-size mismatches
+   require explicit `mail-reindex`.
 3. **Sync cursors are in `folders.json`:** IMAP uses `UIDVALIDITY` and a UID list; EWS uses
    `SyncState` from `SyncFolderItems`.
 4. **Everything is stored unchanged, without filtering.** `MAIL_MCP_REDACT_SECRETS=true` enables
@@ -134,8 +128,9 @@ Principles and data flow. Details are in the engineering documents (section 3.3)
 7. **Pandoc is required** for sync, reprocessing and reindexing (which can finish processing
    `downloaded` messages). Read tools work without it.
 8. **Simpler is better.** [Default thresholds](clients.md#processing-settings) apply to message
-   downloads and attachment text conversion. Tool responses are paged. Disk space is not a constraint.
-   What requires a user decision: [decisions.md, section 1](decisions.md#1-what-requires-a-user-decision).
+   downloads and attachment text conversion. Tool responses are paged and read by chunk. Disk space
+   is not a constraint. What requires a user decision:
+   [decisions.md, section 1](decisions.md#1-what-requires-a-user-decision).
 
 ### 3.2. Data flow
 
@@ -144,18 +139,21 @@ MailSource (EWS | IMAP): folders() · changes() · metadata() · download()
         │
         ▼
 SyncRunner — one run per connection, only in the process holding IndexWriter
+  0. preparingModel (when vectors are enabled): download missing or corrupt built-in model files
+     and verify SHA-256 before contacting the mailbox
   1. recovery: remove directories without meta.json and documents without directories;
      finish missing entries according to their state; after an incomplete run, also repair
      indexed folder/ref/observation mismatches from saved content (storage-agent.md)
   2. folders: match by remoteId; assign f<n> keys to new ones; collect changes and metadata
      from all included folders before deletions; save folders with old/null cursors,
      keeping missing folders until their deletions finish
-  3. unambiguous moves: atomically update meta.json → load saved content into the index
+  3. unambiguous moves: atomically update meta.json → update MESSAGE and CHUNK folder fields
      → commit; then process remaining deletions and downloads in batches of 100
-       message.eml + meta.json (downloaded) → MIME parsing → attachments, body.md, <file>.md
-       → meta.json (converted | failed) → index document; commit after each batch
+       message.eml + meta.json (downloaded) → MIME parsing → attachments/, in-memory Markdown
+       → chunks (+ optional ONNX embeddings) → meta.json (converted | failed) → index documents;
+       commit after each batch
   4. after all changes and commits, save all new cursors and the final folder list
-     in one folders.json write; progress goes to sync-status.json
+     in one folders.json write; live phases and progress go to sync-status.json
         │
         ▼
 MCP tools: folders.json, sync-status.json, index and message directories; no network access
@@ -177,8 +175,10 @@ MCP tools: folders.json, sync-status.json, index and message directories; no net
 ## 4. Version 0.1.0
 
 The first published version, licensed under Apache 2.0 (decisions of 2026-10-28), released on
-2026-11-01; `0.1.1` followed on 2026-11-14. Version `0.1.2` includes the JBang alias (Д39),
-MCP `2026-07-28` (Д40), optional Streamable HTTP (Д41), concurrent tool calls and Docker Compose.
+2026-11-01; `0.1.1` followed on 2026-11-14, and `0.1.2` on 2026-12-31 (JBang alias Д39, MCP
+`2026-07-28` Д40, optional Streamable HTTP Д41, concurrent tool calls and Docker Compose).
+Version `0.2.0` (2027-01-02) adds passage chunking, local ONNX embeddings and hybrid search (Д42),
+shared Spring Boot configuration, live sync phase progress and Pandoc HTML cleanup filters.
 The table tracks remaining work, including verification after publication. Other improvements
 are GitHub issues, rejected ideas in [decisions.md](decisions.md).
 
@@ -186,7 +186,7 @@ Status: ⬜ not started · 🔨 in progress. Size: S — hours, M — a brief fo
 briefs. When work starts, mark the item 🔨 and write a brief in `docs/impl-tasks/`.
 Remove accepted items from the table: completed behavior is described in engineering and user
 documents, pending real-mail checks in section 2, history in git. Numbers are never reused;
-completed: Д1–Д12, Д17, Д18, Д21, Д22, Д24, Д25, Д26, Д28, Д29, Д30, Д31, Д32, Д33, Д34, Д37, Д40, Д41; next available:
+completed: Д1–Д12, Д17, Д18, Д21, Д22, Д24, Д25, Д26, Д28, Д29, Д30, Д31, Д32, Д33, Д34, Д37, Д39, Д40, Д41, Д42; next available:
 Д43.
 
 | ID | Improvement | Scope | Source | Size | Status |
@@ -194,8 +194,6 @@ completed: Д1–Д12, Д17, Д18, Д21, Д22, Д24, Д25, Д26, Д28, Д29, Д3
 | Д35 | Docker image and official MCP Registry | Done: `Dockerfile`, `compose.yaml`, `server.json`, release workflow, documents, an offline check of a locally built image (2026-11-14) and the `v0.1.1` tag. Remaining: the Registry name on mcpservers.org if it allows editing | user decision | M | 🔨 |
 | Д36 | Tool descriptions: list cards first, open only chosen messages | Done: descriptions of `search`, `listMessages`, `getMessage`, documents. Remaining: the user repeats a real period review and records `getMessage` calls, characters returned, whether the important message was found and whether unopened messages were reported (2026-11-01 baseline: 338 calls, 1,032,524 characters) | [issue #1](https://github.com/igorolv/mail-mcp-server/issues/1) | S | 🔨 |
 | Д38 | Sync survives transient local storage failures | Done: retries for metadata and status JSON writes, retries of one message's download or conversion, a status write that fails no longer stops the run, a local failure is logged with its stack trace (MCP log and `mail-sync` stderr) and its result line names the exception class, `syncStatus` reports `interrupted` when no process holds the index write lock, `org.apache.poi.hsmf` set to `ERROR`. Remaining: review and one real long sync | user report 2026-11-11 | M | 🔨 |
-| Д39 | Start through JBang | Done: `jbang-catalog.json` with the alias `mail-mcp-server`, the release workflow job that points it at each release, documents; offline check of the `0.1.1` jar through JBang (2026-11-14): clean stdout, `listConnections`, `syncStatus`, `mail-analyze`. Remaining: the first release confirms that the workflow updates the catalog | user decision | S | 🔨 |
-| Д42 | Search and read individual mail passages | [IT-33](impl-tasks/IT-33-lucene-chunks.md) indexes chunks for BM25 and serves them through MCP. [RT-14](research/RT-14-local-embedding-models.md) selected `user2-small` (`maxTokens = 4096`) as default plus manual local ONNX models before [IT-35](impl-tasks/IT-35-vector-hybrid-search.md) adds local vectors and hybrid search | [User decisions](decisions.md#2-current-decisions) | L | 🔨 |
 
 ## 5. Workflow
 

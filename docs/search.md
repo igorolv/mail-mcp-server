@@ -45,7 +45,7 @@ Search runs on the local Lucene index of one connection; it never contacts the m
 - **Default:** with `mode` omitted, search uses `hybrid` when local vectors are enabled, the query
   is nonblank and `field` is `any` (the default), `body` or `attachmentText`. Date-only, filter-only
   and metadata searches (`subject`, `from`, `to`, `attachmentName`, `label`) use `lexical`.
-- **Lexical:** IT-33 word search with exact totals, filter-only behavior and pages over all matching
+- **Lexical:** full-text word search with exact totals, filter-only behavior and pages over all matching
   groups. `totalIsExact` is `true`. `summarizeSenders` is always lexical.
 - **Hybrid:** one BM25 branch and one local vector branch over one committed snapshot of the index.
   Source, folder, sender and date filters apply directly to eligible chunks in the vector branch;

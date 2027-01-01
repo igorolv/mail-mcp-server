@@ -4,7 +4,6 @@ Message directories, the derived Lucene index (schema 6), synchronization, MIME/
 processing, search and attachment text. Principles and data flow: `docs/plan.md` 3.1–3.2.
 `MessageStore` and `MailIndex` take one connection directory; neither contacts a mailbox.
 
-<a id="planned-chunk-index"></a>
 ## Chunk index
 
 The lexical and reading part of [Д42](decisions.md#2-current-decisions) uses BM25; optional local

@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.igorolv/mail-mcp-server",
   "title": "Mail MCP Server",
-  "description": "Read-only mail for AI agents: on-premises Exchange and any IMAP mailbox, with attachment search",
+  "description": "Read-only mail for AI agents: Exchange and IMAP with hybrid semantic and attachment search",
   "version": "0.0.0",
   "websiteUrl": "https://github.com/igorolv/mail-mcp-server#readme",
   "repository": {
@@ -37,6 +37,12 @@
           "name": "MAIL_MCP_REDACT_SECRETS",
           "description": "Replace recognized passwords, codes and tokens in tool responses",
           "default": "false",
+          "isRequired": false
+        },
+        {
+          "name": "MAIL_MCP_EMBEDDING_MODEL",
+          "description": "Local embedding model id (default user2-small), or none for lexical-only search",
+          "default": "user2-small",
           "isRequired": false
         }
       ]

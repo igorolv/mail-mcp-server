@@ -2,10 +2,11 @@
 
 A local MCP server (stdio or Streamable HTTP) that lets AI agents read several mailboxes: a corporate Exchange server
 over EWS, Mail.ru and Gmail over IMAP. It keeps a local copy of messages in the included
-folders (`.eml`, metadata, body and attachments with Markdown text), indexes it with Lucene and
+folders (`.eml`, metadata and original attachments), converts bodies and attachments to Markdown
+in memory, indexes chunks (with optional local ONNX embeddings) in Lucene and
 serves reading tools from local data only. User-facing overview: `README.md`.
 
-**Current version:** [0.1.2](.github/release-notes/v0.1.2.md) (Apache 2.0).
+**Current version:** [0.2.0](.github/release-notes/v0.2.0.md) (Apache 2.0).
 Version scope and checks pending on real mail are maintained only in
 `docs/plan.md` sections 4 and 2; verified real-mail results are in `docs/results.md`.
 Only the user runs real-mail checks.

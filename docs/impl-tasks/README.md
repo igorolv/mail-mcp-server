@@ -126,16 +126,11 @@ Next unused number: IT-36. Recording one brief preserves all other rows and depe
 Accepted briefs are kept in git history; remaining real-mail checks are in `docs/plan.md`
 section 2.
 
-Д42 uses IT-33 (`ee211af`) and the removal of user word groups (`29a4603`).
-IT-34 is retired. [RT-14](../research/RT-14-local-embedding-models.md) is complete and
-approved (`user2-small` default at `maxTokens = 4096` plus manual local ONNX models via
-`model.json`, 2027-01-01). Start IT-35 once IT-33 is reviewed, accepted and recorded.
-No step depends on a stash.
+No active implementation briefs. Д42 (IT-33 and IT-35, together with `29a4603` and RT-14) is
+accepted and recorded for `0.2.0`.
 
 | Brief | Scope | Dependency |
 |---|---|---|
-| [IT-33](IT-33-lucene-chunks.md) | Д42. In-memory splitting, Lucene BM25 and chunk reads | First stage |
-| [IT-35](IT-35-vector-hybrid-search.md) | Д42. Local model catalog, manual models, embeddings and hybrid search | Accepted IT-33 (RT-14 approved 2027-01-01) |
 
 ## Rules for every implementation session
 

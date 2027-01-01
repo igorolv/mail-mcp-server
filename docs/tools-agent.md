@@ -175,7 +175,7 @@ filtered display name. Metadata-only hits omit passage fields. The highlighter m
 with `**` after optional filtering of that complete chunk. See [storage](storage-agent.md#sync-status-and-tool-readers).
 
 Search modes are described for users in [search](search.md#search-modes). Explicit `lexical`
-keeps IT-33 syntax, exact totals, filter-only and date-only behavior, and `totalIsExact=true`.
+keeps standard Lucene query syntax, exact totals, filter-only and date-only behavior, and `totalIsExact=true`.
 Explicit `hybrid` requires an enabled local model, a nonblank query and field `any`, `body` or
 `attachmentText`; other fields and unknown modes such as `vector` are rejected. With no mode the
 reader attempts hybrid only for those fields and a nonblank query when vectors are enabled.

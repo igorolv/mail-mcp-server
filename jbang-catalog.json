@@ -3,7 +3,7 @@
   "aliases": {
     "mail-mcp-server": {
       "script-ref": "https://github.com/igorolv/mail-mcp-server/releases/download/v0.1.2/mail-mcp-server.jar",
-      "description": "Read-only mail for AI agents: on-premises Exchange and any IMAP mailbox, with attachment search",
+      "description": "Read-only mail for AI agents: Exchange and IMAP with hybrid semantic and attachment search",
       "java": "25+"
     }
   },

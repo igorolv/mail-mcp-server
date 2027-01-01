@@ -24,7 +24,7 @@ RUN ./gradlew --no-daemon bootJar ${MAIL_MCP_VERSION:+-Pversion=$MAIL_MCP_VERSIO
 
 FROM eclipse-temurin:25-jre
 LABEL org.opencontainers.image.source="https://github.com/igorolv/mail-mcp-server" \
-      org.opencontainers.image.description="Read-only mail for AI agents: on-premises Exchange and any IMAP mailbox" \
+      org.opencontainers.image.description="Read-only mail for AI agents: Exchange and IMAP with hybrid semantic and attachment search" \
       org.opencontainers.image.licenses="Apache-2.0" \
       io.modelcontextprotocol.server.name="io.github.igorolv/mail-mcp-server"
 
