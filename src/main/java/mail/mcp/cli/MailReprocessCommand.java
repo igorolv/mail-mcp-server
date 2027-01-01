@@ -80,7 +80,7 @@ public record MailReprocessCommand(ObjectFactory<ConnectionRegistry> registry, O
                     if (processed.meta().state() == MessageState.CONVERTED) { converted++; }
                     else { failures.merge(processed.meta().error(), 1, Integer::sum); }
                     if (options.commitDue(count)) { index.commit(); }
-                    if (count % 1_000 == 0) { out.println("  " + count + " messages processed"); }
+                    if (count % 100 == 0) { out.println("  " + count + " messages processed"); }
                 }
                 index.commit();
                 if (embeddings.enabled()) {

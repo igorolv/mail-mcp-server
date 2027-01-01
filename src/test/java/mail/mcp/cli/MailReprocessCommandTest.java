@@ -108,15 +108,15 @@ class MailReprocessCommandTest {
 
     @Test void progressAndFailureReasonsAreCountedAndSorted() throws Exception {
         configuration();
-        for (int i = 0; i < 1_000; i++) { save("Subject: Good\r\n\r\nBody"); }
+        for (int i = 0; i < 100; i++) { save("Subject: Good\r\n\r\nBody"); }
         for (int i = 0; i < 2; i++) {
             save("Content-Type: multipart/mixed; boundary=missing\r\n\r\nnot a multipart");
         }
         save("Content-Type: text/html\r\n\r\n<p>HTML</p>");
         assertThat(run(() -> new Pandoc("nonexistent-pandoc-it05"), "test")).isZero();
         assertThat(output().lines().toList()).containsExactly("Mail reprocess (offline)",
-                "  1000 messages processed", "  failed: MIME parsing failed (ParseException): 2",
-                "  failed: pandoc I/O failed: 1", "RESULT: OK (1003 messages, 1000 converted, 3 failed)");
+                "  100 messages processed", "  failed: MIME parsing failed (ParseException): 2",
+                "  failed: pandoc I/O failed: 1", "RESULT: OK (103 messages, 100 converted, 3 failed)");
     }
 
     @Test void configurationAndStorageErrorsUseFixedMessages() throws Exception {

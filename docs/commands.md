@@ -115,7 +115,7 @@ tool:
   recognized only afterwards.
 - When the search index has to be rebuilt, the run
   first restores it from disk without network access and prints `<N> messages indexed` every
-  1,000 messages.
+  100 messages.
 - After an interruption, the next run cleans up incomplete directories and continues without
   downloading stored messages again.
 - You can keep working in your mail client during a long run. A message deleted or moved in the
@@ -167,7 +167,7 @@ stay as they are.
 
 ```text
 Mail reprocess (offline)
-  1000 messages processed
+  100 messages processed
   failed: MIME parsing failed (MessagingException): 2
   Embedded 1800 chunks (1 truncated)
 RESULT: OK (1002 messages, 1000 converted, 2 failed)
@@ -175,7 +175,7 @@ RESULT: OK (1002 messages, 1000 converted, 2 failed)
 
 When vectors are enabled, the model is prepared before the index is modified; a vector version
 mismatch refuses the command before any change. The `Embedded` line appears only when vectors are
-enabled. Progress prints every 1,000 messages; failure reasons are summarized before the result. A large
+enabled. Progress prints every 100 messages; failure reasons are summarized before the result. A large
 mailbox takes a while: about 35 minutes for 34 thousand messages with attachments. Finish
 reprocessing a connection before relying on attachment lookup or search: newly extracted files
 can change the numbering of attachment file names.
@@ -204,7 +204,7 @@ failed conversions with saved MIME, use `mail-reprocess`.
 
 ```text
 Mail reindex (offline)
-  1000 messages indexed
+  100 messages indexed
   Embedded 2400 chunks (2 truncated)
 RESULT: OK (1002 messages indexed)
 ```

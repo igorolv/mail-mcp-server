@@ -83,7 +83,7 @@ public record MailSyncCommand(ObjectFactory<ConnectionRegistry> registry, Object
                         if (count % 10_000 == 0) { out.println("  " + count + " saved messages checked"); }
                     }
                     @Override public void restored(int count) {
-                        if (count % 1_000 == 0) { out.println("  " + count + " messages indexed"); }
+                        if (count % 100 == 0) { out.println("  " + count + " messages indexed"); }
                     }
                     @Override public void signingIn() { out.println("  Signing in and listing folders"); }
                     @Override public void checkingFolders(int folders) {

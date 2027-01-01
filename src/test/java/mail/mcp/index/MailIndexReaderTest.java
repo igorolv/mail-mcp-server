@@ -503,7 +503,8 @@ class MailIndexReaderTest {
                 document.add(new org.apache.lucene.document.NumericDocValuesField("date", date));
                 writer.addDocument(document);
             }
-            writer.setLiveCommitData(java.util.Map.of("schema", MailIndex.SCHEMA).entrySet());
+            writer.setLiveCommitData(java.util.Map.of("schema", MailIndex.SCHEMA,
+                    "chunkMaxChars", Integer.toString(TestSettings.CHUNK_SIZE)).entrySet());
             writer.commit();
         }
         try (var writer = MailIndex.openWriter(dir)) {

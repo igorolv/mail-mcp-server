@@ -192,8 +192,8 @@ Each run reads identity metadata only for new messages, in batches of at most 10
 MIME/body retrieval; read/star of known messages comes with the folder changes (Д29). Flag-only
 changes and reused moves increase no counter and preserve content, state/error and download time.
 
-Rebuilding an incompatible index prints progress every 1,000
-messages, like `mail-reindex`; the MCP `sync` tool restores silently. With vectors enabled the
+Rebuilding an incompatible index prints progress every 100
+messages, like `mail-reindex`; the MCP `sync` tool updates `syncStatus` progress instead. With vectors enabled the
 selected model is prepared before the mailbox is contacted and the run prints an
 `Embedded <N> chunks (<M> truncated)` line; a vector version mismatch refuses the run before
 signing in. Batch lines are cumulative;

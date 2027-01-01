@@ -49,7 +49,7 @@ public record MailReindexCommand(ObjectFactory<ConnectionRegistry> registry, Obj
                 var stats = SyncRunner.restore(store, index,
                         new MessageProcessor(store, pandoc, options, out::println), embeddings, indexed -> {
                             count[0] = indexed;
-                            if (indexed % 1_000 == 0) { out.println("  " + indexed + " messages indexed"); }
+                            if (indexed % 100 == 0) { out.println("  " + indexed + " messages indexed"); }
                         });
                 if (embeddings.enabled()) {
                     out.println("  Embedded " + stats.embedded() + " chunks (" + stats.truncated() + " truncated)");

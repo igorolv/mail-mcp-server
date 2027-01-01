@@ -275,7 +275,7 @@ Use positive limits and durations. Search settings affect hybrid search without 
 | `search.fused-groups` | 100 | Groups retained after fusion, before paging |
 | `search.rrf-k` | 20 | Constant added to each one-based rank. Zero is also valid |
 | `search.semantic-snippet-chars` | 300 | Maximum semantic context before the ellipsis |
-| `chunking.max-chars` | 16000 | Maximum UTF-16 code units per chunk, minimum 2 |
+| `chunking.max-chars` | 4096 | Maximum UTF-16 code units per chunk, minimum 2 |
 | `indexing.commit-interval` | 100 | Messages between intermediate index commits |
 | `sync.max-message-size` | 64MB | Maximum MIME download per EWS or IMAP message |
 | `sync.imap-fetch-size` | 256KB | IMAP partial fetch block, at most 2,147,483,647 bytes |

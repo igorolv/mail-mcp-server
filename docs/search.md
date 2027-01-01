@@ -146,7 +146,7 @@ Open that passage directly with `getAttachment` and these arguments.
 For a body hit, use `getMessage` with the same connection, key and chunk. Each source starts at
 `chunk` 0 (the default). Both tools return `chunk`, `totalChunks`, optional `breadcrumb` and
 `nextChunk` when more text follows. To save a body, start at 0, follow `nextChunk` and concatenate
-`body` values without separators. Use `text` for an attachment. By default, chunks contain up to 16,000 UTF-16
+`body` values without separators. Use `text` for an attachment. By default, chunks contain up to 4,096 UTF-16
 code units before optional filtering. A secret split across chunks can escape detection.
 
 `getMessage` repeats headers and ordered attachment descriptors with their own `totalChunks`.

@@ -43,8 +43,9 @@ vectors. Full `mail-reindex` rebuilds vectors from saved originals through the s
 indexing code and `SyncRunner.restore`, committing at the configured interval and at the end. There is no
 vector cache, reuse between messages, lookup by text hash or second index.
 
-The `chunkMaxChars` commit key stores a non-default splitting limit. Its absence means the original
-16,000 UTF-16 code units. A different size requires explicit reindexing even for lexical indexes.
+The `chunkMaxChars` commit key stores any splitting limit other than 16,000 (the legacy schema-6
+implicit size). Its absence means 16,000 UTF-16 code units; the current default is 4,096. A
+different size requires explicit reindexing even for lexical indexes.
 Commit frequency and file size thresholds do not affect index compatibility.
 
 The selected model's `vectorVersion` is stored as the `vectorVersion` commit key alongside

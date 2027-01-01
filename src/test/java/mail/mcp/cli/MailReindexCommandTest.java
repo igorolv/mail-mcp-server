@@ -169,12 +169,12 @@ class MailReindexCommandTest {
         assertThat(temp.resolve("test/index")).doesNotExist();
     }
 
-    @Test void printsProgressEveryThousand() throws Exception {
+    @Test void printsProgressEveryHundred() throws Exception {
         configuration();
-        for (int i = 0; i < 1_001; i++) { save(null); }
+        for (int i = 0; i < 101; i++) { save(null); }
         assertThat(run()).isZero();
         assertThat(output().lines().toList()).containsExactly("Mail reindex (offline)",
-                "  1000 messages indexed", "RESULT: OK (1001 messages indexed)");
+                "  100 messages indexed", "RESULT: OK (101 messages indexed)");
     }
 
     @Test void configurationAndStorageErrorsUseFixedMessages() throws Exception {

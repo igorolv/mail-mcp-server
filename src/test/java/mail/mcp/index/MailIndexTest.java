@@ -67,7 +67,8 @@ class MailIndexTest {
         }
         try (var directory = FSDirectory.open(connectionDir.resolve("index"));
              var reader = DirectoryReader.open(directory)) {
-            assertThat(reader.getIndexCommit().getUserData()).containsExactlyEntriesOf(Map.of("schema", MailIndex.SCHEMA));
+            assertThat(reader.getIndexCommit().getUserData())
+                    .containsExactlyInAnyOrderEntriesOf(Map.of("schema", MailIndex.SCHEMA, "chunkMaxChars", Integer.toString(CHUNK_SIZE)));
         }
         try (var reader = MailIndexReader.open(connectionDir).orElseThrow()) {
             assertThat(reader.current()).isTrue();

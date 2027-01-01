@@ -64,8 +64,9 @@ public final class MailIndex implements AutoCloseable {
 
     private final FSDirectory directory;
     private final IndexWriter writer;
-    // Schema 6 predates configurable splitting. Older commits have this implicit chunk size.
+    // Schema 6 predates configurable splitting. Older commits without chunkMaxChars used 16,000.
     private static final int LEGACY_CHUNK_CHARS = 16_000;
+    private static final int DEFAULT_CHUNK_CHARS = 4_096;
     private static final String CHUNK_CHARS = "chunkMaxChars";
 
     private MailIndex(FSDirectory directory, IndexWriter writer) {
@@ -98,7 +99,7 @@ public final class MailIndex implements AutoCloseable {
     }
 
     public static MailIndex openWriter(Path connectionDir, boolean recreate, String expectedVectorVersion) {
-        return openWriter(connectionDir, recreate, expectedVectorVersion, LEGACY_CHUNK_CHARS);
+        return openWriter(connectionDir, recreate, expectedVectorVersion, DEFAULT_CHUNK_CHARS);
     }
 
     /** Changes to chunk size or vector version require explicit reindexing. */

@@ -112,7 +112,7 @@ class AttachmentSnippetTest {
 
     @Test void opensMatchedAttachmentChunk() throws Exception {
         String key = put("other", "f1", new Part("same.txt", "nothing"),
-                new Part("same.txt", "start ".repeat(3000) + "\n## Details\nTarget passage"));
+                new Part("same.txt", "start ".repeat((TestSettings.CHUNK_SIZE / 6) + 10) + "\n## Details\nTarget passage"));
         Files.delete(store.messageDir(key).resolve(MessageStore.MESSAGE_FILE));
         try (var reader = MailIndexReader.open(dir).orElseThrow()) {
             var hit = first(reader, "target");
