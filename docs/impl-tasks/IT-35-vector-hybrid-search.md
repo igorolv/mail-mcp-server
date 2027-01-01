@@ -2,8 +2,9 @@
 
 ## Goal and prerequisite
 
-Complete Д42 after IT-33 is accepted and recorded. This brief was drafted from `61819d0`
-and the revised design. Read the actual accepted code and tests before editing. Add one
+Complete Д42 after IT-33 is accepted and recorded and the user approves the
+[RT-14](../research/RT-14-local-embedding-models.md) catalog and default.
+Read the current code and tests, including the removal of custom word groups in `29a4603`. Add one
 optional vector to each of IT-33's existing CHUNK documents and extend `search`. Keep
 the same synchronization loop, stored text, direct filters and reading tools.
 
@@ -20,47 +21,69 @@ the same synchronization loop, stored text, direct filters and reading tools.
   `SyncRunner`, `SyncService`, CLI indexing paths, `MailMcpProperties` and their tests.
 - Reference `C:\git\lucene-rag-server` at `644ddad`. Inspect `OnnxEmbeddingModel`,
   `IndexBuilder.Batch`, `SearchService.rrfByGroup`, `HuggingFace` and `ModelCatalog`.
-  Adapt the necessary CPU, download verification and fusion code only. Attribute it in
+  Adapt only the necessary CPU/CUDA, download verification and fusion code. Attribute it in
   Javadoc. Do not copy model defaults or use stashed code.
 
 ## What to build
 
-### 1. Select one model on CPU evidence
+### 1. Implement the approved local model catalog
 
-- Target analysts' and developers' office machines with modest CPUs, no usable GPU and
-  other applications running. Prioritize CPU time, memory, Russian retrieval, adequate
-  context and reliable local Java execution. Try [USER2-small](https://huggingface.co/deepvk/USER2-small)
-  first. Verify the actual ONNX export, tokenizer, provenance, redistribution terms and
-  runtime compatibility. A matching name on a third-party export is insufficient evidence.
-- Further research and model choice are explicitly in scope. Compare [USER2-base](https://huggingface.co/deepvk/USER2-base)
-  if quality or export availability warrants it and [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small)
-  if CPU cost warrants it. Other suitable local models may be considered. Ship one model,
-  with no provider framework. Record the choice, sources, revision, tradeoffs and gaps.
-- Use synthetic Russian mail, paraphrases, long technical text and tables. Compare lexical,
-  semantic and hybrid top results for known targets. Report CPU, thread count, model load,
-  batch throughput, query latency, peak memory and truncations where measured. Avoid
-  saturating all cores by default. Label unmeasured claims. Use only locally supplied
-  weights for tests. Research must never involve real mail.
-- For the CPU implementation use `com.microsoft.onnxruntime:onnxruntime:1.20.0` and
+- Use the approved [RT-14](../research/RT-14-local-embedding-models.md) results.
+  Keep a small built-in catalog of verified ONNX exports and a fixed default in code.
+  Store each entry's ID, vector version, file pins and required inference parameters
+  together. Adding a compatible model should require only a catalog entry.
+  No arbitrary repositories, external configuration file or provider framework.
+- Use only explicitly supplied local weights for real-model tests. Verify each available
+  entry against the research results. Report gaps.
+- Automatically limit ONNX CPU inference threads using the RT-14 formula and the
+  processor count available to the JVM. Apply it to explicit CPU and CPU fallback
+  in `auto`. No user setting. Test small and large processor counts and a minimum of one thread.
+- Ship one server JAR for CPU and optional NVIDIA CUDA. Use
+  `com.microsoft.onnxruntime:onnxruntime_gpu:1.20.0` and
   `ai.djl.huggingface:tokenizers:0.40.0` from the version catalog, matching the reference
-  version pins with the CPU artifact. Verify against the chosen export. Report any
+  version pins. Verify CPU execution without CUDA libraries and check the packaged
+  runtime on supported platforms. Report any
   incompatibility before adding another dependency.
 
 ### 2. First use and inference
 
-- Add a single opt-in setting `MAIL_MCP_VECTORS` (default false) to Spring and the CLI
-  environment path. Disabled mode must keep IT-33 working without weights, network
-  requests or native model initialization. Keep inference in process and CPU-only.
-- On the first enabled indexing operation needing the model, automatically fetch missing
-  files into a shared model directory under `resolvedDataDir()`. Accept locally preinstalled
-  verified files. Pin a trusted HTTPS source, immutable revision, file sizes and SHA-256
-  digests for the selected export and tokenizer. Verify before atomic publication. Handle
-  interruption and simultaneous first use without exposing partial files. No mailbox data
+- Use `MAIL_MCP_EMBEDDING_MODEL` in Spring and CLI. Omission selects the catalog default.
+  Accept a catalog ID or `none` and reject unknown IDs. Use one selected model across
+  connections in each process. With `none`, preserve lexical search and reads without
+  weights, network requests or native model initialization. Keep inference in process.
+- Use `MAIL_MCP_ONNX_DEVICE` in Spring and CLI. Default `auto` tries CUDA device 0
+  when available and falls back to CPU if CUDA is unavailable or fails to initialize.
+  Explicit `cpu` selects CPU. Explicit `cuda` or `cuda:<id>` requires the chosen GPU.
+  Select the device when opening the session. Do not retry inference on another device.
+  Changing devices alone requires no reindex and never changes the selected model.
+- With vectors enabled, prepare the selected model on first use by `sync`, `mail-sync`,
+  `mail-reindex` or `mail-reprocess`. Both sync paths must finish preparation before
+  contacting the mailbox. Automatically fetch only missing or corrupt files for that model under
+  `<data-dir>/models/<model-id>/`. Verify manually installed files there as well.
+  Pin a trusted HTTPS source, immutable revision, file sizes and SHA-256
+  digests for the selected export and tokenizer. Verify SHA-256 on download and before
+  the first model load in each process, including a first load for hybrid search.
+  Reuse the loaded session without rehashing files on later calls. Only indexing may
+  repair files. On a size or digest mismatch during indexing, download
+  a replacement once to a temporary file. Verify it before atomically replacing the old
+  file. If download or verification fails, keep the old file untouched, discard the
+  temporary file and stop indexing without retrying or using the corrupt file. Handle
+  interruptions without exposing partial files. Before downloading, take a blocking
+  `FileChannel.lock()` on a lock file in the selected model directory. Recheck files
+  under the lock so waiting processes reuse verified downloads. Release the lock after
+  publication or failure. Coordinate concurrent callers within the same JVM before
+  acquiring the file lock. No mailbox data
   or credentials in requests. Never fetch at startup or from a reading tool. Disable
   native library telemetry and implicit downloads. No separate install command.
-- Check the model before replacing a usable index in a full vector rebuild. A missing
-  model during a read gives an actionable error. Reuse initialized resources safely
-  across calls and close them on shutdown or failure. Keep stdout clean.
+- Check the model before replacing a usable index in a full vector rebuild.
+  Initialize one shared model on first
+  use per process, even under concurrent calls. Keep the tokenizer and ONNX session
+  across operations and connections until shutdown or CLI exit. No idle eviction.
+  Release partially initialized resources on failure. Keep stdout clean.
+- Use one process-local lock on the shared model for a single inference batch at a time
+  across all connections. A hybrid query uses the same lock for its query embedding.
+  Release it after each batch, including on failure. Keep mailbox I/O, Lucene operations
+  and lexical reads outside the lock. No queue, scheduler or query priority.
 - Use model-specific prefixes, tokenization, attention masks, pooling, normalization and
   output dimension verified for the selected export. For USER2 start with
   `search_query: ` and `search_document: `, masked mean pooling of token states and L2
@@ -70,45 +93,59 @@ the same synchronization loop, stored text, direct filters and reading tools.
   subject, stored numeric filename prefix and mailbox metadata from attachment inputs.
   Keep BM25 subject context for both. Use the raw query with the model's query prefix.
 - Right-truncate only model input to the verified token limit including context, prefix
-  and special tokens (8192 for USER2, 512 for E5-small). Count truncations. No token
+  and special tokens (8192 for USER2, 512 for E5-small). Count embedded and truncated
+  chunks per indexing run and report summary counts in server logs and CLI output without
+  storing truncation flags in Lucene or exposing them in MCP. No token
   windows or second splitter. Preserve full text in Lucene and stable chunk ordinals.
 
-### 3. Publish and retry by message
+### 3. Publish by message
 
-- Embed in CPU-sized batches within a message. Add a cosine `KnnFloatVectorField` to
+- Use the model's CPU and CUDA batch sizes from RT-14 as catalog constants, with no
+  user override. Choose the size for the actual device after session initialization,
+  including CPU fallback in `auto`. Batch only within a message. Add a cosine
+  `KnnFloatVectorField` (`float32`, default Lucene codec, no quantization) to
   each CHUNK before atomic publication. Keep the existing commit cadence and one writer.
-  A metadata change or move preserves vectors and the pending marker. No embedding reuse
+  A metadata change or move preserves existing vectors. No embedding reuse
   between messages, vector lookup by text hash or disk cache. Revisit only after measurements.
-- Store one model identity per index in commit data alongside the schema.
-  Include the pinned files and formatting version. A fresh index may start with vectors.
-  Enabling vectors on an existing lexical index or changing the model requires full
-  `mail-reindex` from originals. Prevent mixed vector spaces. Keep lexical reads
-  available. Never rebuild on a read.
-- **One message fails to embed.** Log one safe warning, keep its normal converted state,
-  publish all its full-text chunks without vectors and mark only MESSAGE with an indexed
-  `vectorPending=true`. No partial vector set for that message. Continue with the next
-  message. Pending messages do not invalidate the index or require a full rebuild.
-  Vector and hybrid search continue using all available vectors for the current model.
-  The pending message remains readable and searchable by BM25, including the lexical
-  branch of hybrid.
-- **Next requested sync.** Select previously pending keys from Lucene once, even with no
-  remote changes. Retry only still-live pending messages with the same model, at most
-  once per run. Use stored text and context without MIME reads, Pandoc, network mailbox
-  calls for the retry or a full scan. Atomically replace the owner's chunks with vectors
-  and clear the marker on success. A repeat failure leaves the existing set intact.
-  Never resurrect a removed message or retry a fresh failure in the same run.
+- Store the selected model's unique human-readable version (for example `user2-small-v1`)
+  as `vectorVersion` alongside the schema in Lucene commit data. Omit it for lexical indexes.
+  Bump it manually for incompatible changes to the model, tokenizer, input formatting,
+  pooling or normalization. Do not compute a configuration fingerprint. Keep file integrity
+  checks separate. A fresh index may start with vectors.
+  For an existing index, compare the stored version with the expected value
+  (selected catalog version when enabled, absent when disabled). A mismatch in either direction
+  or a version change requires explicit `mail-reindex <connection>`. Refuse sync and
+  `mail-reprocess` before modifying the index or signing in. Never trigger an automatic
+  rebuild for a vector mismatch. Keep lexical reads available on a compatible schema.
+  Never rebuild on a read.
+- Vectorize an existing archive through the existing full `mail-reindex` path from
+  originals. Reuse `SyncRunner.restore` and the same per-message indexing code as sync.
+  Keep commits every 100 messages and at the end. Preserve normal recovery of missing
+  entries. Do not add a pass over existing Lucene chunks or track upgrade progress separately.
+- **One message fails to embed.** Log one safe warning and keep its converted state.
+  Discard any vectors computed for that message and atomically publish all its full-text
+  chunks without vectors. Continue with the next message. The message remains readable
+  and eligible for BM25, including the lexical branch of hybrid search. Other messages
+  retain their vectors. Do not store a pending marker or retry automatically, including
+  on subsequent syncs. An explicit `mail-reindex` can recompute vectors from originals.
 - **Model unavailable.** A download, verification or initialization failure stops the
   indexing operation with one clear error. Preserve committed work and normal recovery.
-  Do not convert a global failure into thousands of pending messages. Do not classify
+  Do not treat global failures as isolated message failures. Do not classify
   storage errors or cancellation as embedding errors. Never retry mailbox sign-in or log
   model inputs, queries, message content or credentials.
 
 ### 4. Search
 
-- Add optional `mode` to `search`. Omitted or `lexical` keeps IT-33's exact totals,
-  syntax and filter-only behavior. Explicit `vector` and `hybrid` require a nonblank query
-  and `any`, `body` or `attachmentText`. Reject unsupported combinations, disabled vectors
-  and incompatible models clearly. Keep `summarizeSenders` lexical.
+- Add optional `mode` to `search` with two accepted values, `lexical` and `hybrid`.
+  With no mode, use `hybrid` when vectors are enabled, the query is nonblank and the
+  field is `any` (including omitted), `body` or `attachmentText`. Otherwise use `lexical`.
+  Explicit `lexical` always keeps IT-33's syntax, exact totals and filter-only behavior.
+  Reject explicit `hybrid` without these prerequisites and reject unknown modes, including
+  `vector`. Pure vector retrieval is internal to fusion and model tests. Keep `summarizeSenders` lexical.
+- If the model is missing, corrupt, incompatible with the index or cannot initialize,
+  an omitted mode falls back to the full IT-33 BM25 search on a readable index.
+  Return `mode=lexical`, `totalIsExact=true` and normal lexical pagination. Explicit
+  `hybrid` returns an actionable error. Never download or repair files during search.
 - Use one committed snapshot. Apply source, folder, sender and date constraints directly
   to eligible CHUNK documents inside `KnnFloatVectorQuery`. Request k=500 once, independent
   of paging. No retries to fill pages. Do not restrict the lexical branch to chunks
@@ -118,9 +155,10 @@ the same synchronization loop, stored text, direct filters and reading tools.
   by group identity. Sum `1 / (20 + rank)` over present branches with one-based ranks.
   Prefer the passage with the larger contribution, lexical on ties. If only one branch
   has a passage, use it. Keep owner, attachment and ordinal together. Preserve stable
-  ordering and eligible copies. Return at most 100 groups for vector or hybrid.
-- Expose `mode`, `totalIsExact` and hit `matchedBy` (`lexical`, `vector`, `both`).
-  For semantic modes page over the bounded final set, set `total` to its size before
+  ordering and eligible copies. Return at most 100 groups for hybrid.
+- Return the effective `mode` and `totalIsExact` on the search result. Keep the existing
+  hit schema. For lexical searches set `totalIsExact=true`.
+  For hybrid, page over the bounded final set, set `total` to its size before
   paging and `totalIsExact=false`. A nearest neighbor need not be relevant. Show safe
   context from the winning chunk without invented highlights. Preserve IT-33's per-chunk
   filtering and exact navigation. Never return vectors or formatted model input.
@@ -131,7 +169,7 @@ the same synchronization loop, stored text, direct filters and reading tools.
   `src/main/resources/application.yml`.
 - Under `src/main/java/mail/mcp/`, add only necessary classes in `embedding/`. Change
   affected `config/`, `index/`, `model/`, `api/`, `tools/SearchTools.java`, `sync/`, `cli/`
-  and `MailMcpServerApplication.java` for wiring, indexing, retry, search and lifecycle.
+  and `MailMcpServerApplication.java` for wiring, indexing, search and lifecycle.
   No changes to the archive, converters or mailbox protocols.
 - Affected tests under `src/test/java/mail/mcp/` and synthetic resources under
   `src/test/resources/`. No weights in the repository. Only the documents below.
@@ -143,20 +181,24 @@ real Lucene filtering, grouped ranking and stored reads. Add these exact methods
 
 | Class | Method | Required evidence |
 |---|---|---|
-| MailMcpPropertiesTest | vectorsAreOptIn | CLI and Spring agree. Disabled mode needs no model |
-| ModelFilesTest | fetchesMissingFilesOnlyOnIndexing | First use, verified offline reuse, concurrent calls, no startup or read downloads |
-| ModelFilesTest | rejectsIncompleteOrMismatchedFiles | Integrity failure and interrupted download leave no partial final file |
-| LocalEmbeddingTest | formatsAndTruncatesOnlyModelInput | Body vs attachment subject, special tokens, full tail searchable and readable |
-| LocalEmbeddingTest | preservesBatchOrderAndNormalizes | Padding, shapes, invalid outputs and stable input order |
-| MailIndexTest | movesPreserveVectorsAndPending | Direct folder filter changes without inference. Deletes remove all chunks |
-| SyncRunnerTest | retriesPendingFromLuceneOnly | After commit and reopen, the pending message is readable and matches BM25 and lexical hybrid hits. Other messages still match vector and hybrid searches. An empty delta retries only the pending message from stored text and clears its flag atomically without reindexing the archive |
-| SyncRunnerTest | repeatedFailureKeepsPending | One warning per attempt, no immediate retry or duplicate chunks, deletion wins |
-| MailReindexCommandTest | requiresFullRebuildForModelChange | Lexical upgrade and model mismatch, no mixed search. Full rebuild from originals |
-| MailReindexCommandTest | stopsOnceWhenModelCannotLoad | One error before index replacement. No per-message pending flood |
+| MailMcpPropertiesTest | vectorsEnabledByDefault | CLI and Spring agree on the default model and auto device. Check named selection, unknown IDs and none without weights, native initialization or downloads |
+| ModelFilesTest | fetchesMissingFilesOnlyOnIndexing | Only the selected model on first use by the four indexing paths, before mailbox access on both sync paths. Verify manual installation, offline reuse and no startup or read downloads. Concurrent callers in one JVM and separate processes sharing a directory fetch each missing file only once on success. |
+| ModelFilesTest | rejectsIncompleteOrMismatchedFiles | Detect same-size corruption before first load, including on reads. Verify no rehash on session reuse. Replace corrupt files only after successful verification during indexing. A bad or interrupted download leaves the existing file intact or the missing file absent. Verify one attempt, no use of corrupt data and no repair on reads. |
+| LocalEmbeddingTest | sharesModelUntilShutdown | No initialization at startup or for lexical reads. Concurrent first use initializes once. Operations across connections reuse the session until shutdown. Release resources on shutdown or failed initialization. |
+| LocalEmbeddingTest | serializesInferencePerBatch | Concurrent indexing and query calls never overlap inference. Release the lock between batches and after a failed batch. No assumption about acquisition order. |
+| LocalEmbeddingTest | selectsDeviceAtSessionOpen | Default auto uses CUDA when available and falls back to CPU on initialization failure. Explicit CPU bypasses CUDA. Explicit CUDA honors the device ID and fails clearly when unavailable. Device selection leaves vector version unchanged. |
+| LocalEmbeddingTest | formatsAndTruncatesOnlyModelInput | Body vs attachment subject, special tokens, embedded and truncated counts, full tail searchable and readable |
+| LocalEmbeddingTest | preservesBatchOrderAndNormalizes | Catalog batch sizes by model and actual device, including CPU fallback. Padding, shapes, invalid outputs and stable input order |
+| MailIndexTest | movesPreserveVectors | Direct folder filter changes without inference. Deletes remove all chunks |
+| SyncRunnerTest | embeddingFailureKeepsLexicalChunks | Fail after a successful batch. After commit and reopen all chunks remain readable and searchable by BM25 and the lexical branch of hybrid, with no vectors for that message. The next message has vectors. |
+| SyncRunnerTest | unchangedSyncDoesNotRetryEmbedding | One safe warning on failure. No second attempt in the same run or on an empty delta. No duplicate chunks. |
+| MailReindexCommandTest | requiresFullRebuildForModelChange | Check the commit key, model switch, enabling, disabling and version mismatch. No automatic rebuild or mixed search. Preserve lexical reads. Full rebuild from originals |
+| MailReindexCommandTest | stopsOnceWhenModelCannotLoad | One error before index replacement. No per-message fallback |
 | MailIndexReaderTest | prefiltersNearestChunksDirectly | Closer excluded hits and combined source, sender, folder and date bounds |
-| MailIndexReaderTest | fusesGroupRanksOnce | Copies, different winning passages, metadata-only and pending lexical hits, ties and RRF arithmetic |
-| SearchToolsTest | pagesFixedVectorCandidates | Single k=500 call even with a crowded document, stable bounded totals and exact lexical totals |
-| SearchToolsTest | validatesModesAndOpensWinningChunk | Invalid inputs, missing model, same attachment and ordinal, no network on reads |
+| MailIndexReaderTest | fusesGroupRanksOnce | Copies, different winning passages, metadata-only and lexical hits without vectors, ties and RRF arithmetic |
+| SearchToolsTest | pagesFixedVectorCandidates | Single k=500 call even with a crowded document, stable bounded hybrid totals, exact lexical totals, effective mode and totalIsExact for both modes, unchanged hit schema |
+| SearchToolsTest | validatesModesAndOpensWinningChunk | Default selection with vectors on and off, filter-only and metadata defaults, explicit lexical override, rejected vector mode and invalid hybrid requests, missing model, same attachment and ordinal, no network on reads |
+| SearchToolsTest | fallsBackOnlyForImplicitHybrid | Unavailable or incompatible model with omitted mode gives the same hits, exact totals and paging as explicit lexical, including beyond 100 groups. Explicit hybrid fails clearly. No download or repair. |
 | OutputRedactionTest | filtersSemanticPassageBeforeShortening | Per-chunk masking with unchanged ranks and original file identifiers |
 | LocalEmbeddingTest | checksSelectedCpuModel | Opt-in only with explicitly supplied local weights. Synthetic Russian retrieval, dimensions, norms and batch consistency |
 
@@ -169,11 +211,11 @@ Distinguish synthetic logic checks from actual model and packaged runtime verifi
 Update [overview](../../README.md), [clients](../clients.md), [commands](../commands.md),
 [search](../search.md), [security](../security.md), [architecture](../architecture-agent.md),
 [build configuration](../build-config-agent.md), [storage](../storage-agent.md) and
-[tools](../tools-agent.md). Explain CPU requirements, automatic outbound model download,
-offline placement, model changes, pending recovery and bounded semantic results.
+[tools](../tools-agent.md). Explain platform and CPU/CUDA requirements, catalog, default model, selection and opt-out, automatic outbound model download,
+offline placement, explicit rebuilds for setting or version changes, isolated embedding failures and bounded semantic results.
 
 ## Do not
 
-No model command, GPU framework, external inference, vector cache, additional index,
-JoinUtil, queue, model migration, new sync phases, extra MCP tools or changes to IT-33
+No model command, separate GPU build, additional GPU framework, external inference, vector cache, additional index,
+JoinUtil, queue, model migration, new sync phases, extra MCP tools, changes to `listConnections`/`syncStatus` schemas or changes to IT-33
 chunk boundaries. Do not run real-mail checks, edit planning files or commit.

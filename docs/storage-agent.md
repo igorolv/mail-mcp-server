@@ -34,11 +34,10 @@ available. Filter output independently for each chunk before rendering a snippet
 
 ### Future vector work (IT-35)
 
-When vectors are enabled, a failed message still has all its stored and BM25-indexed
-chunks. Mark only its MESSAGE with `vectorPending=true`. The next requested sync retries
-from the stored chunks, even with no remote changes. Preserve that marker on metadata
-updates and clear it together with successful vector publication. Model initialization
-failure stops indexing. A full rebuild uses the configured model and the originals.
+If embedding one message fails, publish its complete chunk set without vectors.
+Keep the converted state and BM25 searchability. Store no retry state. Subsequent
+syncs leave unchanged messages alone. An explicit `mail-reindex` rebuilds from originals.
+Model initialization failure stops indexing.
 
 ## Disk layout
 

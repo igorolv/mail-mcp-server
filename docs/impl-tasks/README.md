@@ -126,14 +126,15 @@ Next unused number: IT-36. Recording one brief preserves all other rows and depe
 Accepted briefs are kept in git history; remaining real-mail checks are in `docs/plan.md`
 section 2.
 
-Baseline: `61819d0` plus the revised Д42 design. Implement IT-33 first. IT-34 is retired.
-Start IT-35 only after IT-33 is reviewed, accepted and recorded. Use the accepted code
-and current engineering documents as its baseline. Neither brief depends on a stash.
+Д42 uses IT-33 (`ee211af`) and the removal of user word groups (`29a4603`).
+IT-34 is retired. Run [RT-14](../research/RT-14-local-embedding-models.md) as a separate
+research session under its own brief. Start IT-35 after the user approves the model
+selection and IT-33 is reviewed, accepted and recorded. No step depends on a stash.
 
 | Brief | Scope | Dependency |
 |---|---|---|
 | [IT-33](IT-33-lucene-chunks.md) | Д42. In-memory splitting, Lucene BM25 and chunk reads | First stage |
-| [IT-35](IT-35-vector-hybrid-search.md) | Д42. CPU model selection, local embeddings and hybrid search | Accepted IT-33 |
+| [IT-35](IT-35-vector-hybrid-search.md) | Д42. Local model catalog, embeddings and hybrid search | Accepted IT-33 and approved RT-14 selection |
 
 ## Rules for every implementation session
 

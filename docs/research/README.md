@@ -1,6 +1,6 @@
 # Research
 
-Research results from 2026-10-24. These are reference materials as of the research date: resulting
+RT-01 through RT-13 contain results from 2026-10-24. These are reference materials as of the research date: resulting
 decisions are in [decisions.md](../decisions.md), and the current design is in `docs/*-agent.md`.
 Some conclusions have been revised: SQLite, Mime4j, filtering before indexing. References to
 `plan.md` sections inside the reports refer to its structure at the time. Brief paths are
@@ -19,3 +19,4 @@ historical references; those files are no longer in the current tree.
 | [RT-09](RT-09-mime-attachments.md) | MIME and attachment parsing | attachments and containers (`docs/mime-agent.md`) |
 | [RT-10](RT-10-mcp-resources.md) | MCP resources in clients | Д14 (rejected) |
 | [RT-11](RT-11-synthetic-mime.md), [RT-12](RT-12-redaction-samples.md), [RT-13](RT-13-search-queries.md) | How the `testdata/mime`, `testdata/redaction` and `testdata/search` sets were created | parsing and filtering tests |
+| [RT-14](RT-14-local-embedding-models.md) | Local embedding model selection (research brief, results pending) | Д42, before IT-35 |
