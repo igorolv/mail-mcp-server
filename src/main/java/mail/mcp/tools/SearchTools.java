@@ -165,8 +165,7 @@ public class SearchTools {
             }
             try (var reader = MailIndexReader.open(definition.connectionDir()).orElse(null)) {
                 if (reader != null && !reader.current()) {
-                    throw new IllegalStateException("The index was built by an older version; " +
-                            "run 'mail-reindex <connection>' in a terminal or start a sync to rebuild it");
+                    throw MailIndexReader.olderIndex(definition.name());
                 }
                 UnaryOperator<String> outputText = redactor.enabled() ? redactor::text : null;
                 boolean defaultHybrid = mode == null && embeddings.enabled() && query != null && !query.isBlank()
@@ -280,8 +279,7 @@ public class SearchTools {
             boolean textQuery = query != null && !query.isBlank();
             try (var reader = MailIndexReader.open(definition.connectionDir()).orElse(null)) {
                 if (reader != null && !reader.current()) {
-                    throw new IllegalStateException("The index was built by an older version; " +
-                            "run 'mail-reindex <connection>' in a terminal or start a sync to rebuild it");
+                    throw MailIndexReader.olderIndex(definition.name());
                 }
                 var summary = reader == null ? new SenderSummary(0, 0, 0, null, null, 0, List.of())
                         : reader.senders(query, group, folder, range, from, byDomain, position, size);

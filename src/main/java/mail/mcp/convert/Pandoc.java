@@ -2,13 +2,18 @@ package mail.mcp.convert;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 
 /** A sandboxed pandoc process per document conversion; no timeout or retries. */
 public final class Pandoc {
     public static final String NOT_FOUND = "pandoc not found; check PATH or mail-mcp.conversion.pandoc-executable";
+    private static final String FILTER_RESOURCE = "/pandoc/mail-markdown.lua";
+    private static final Object FILTER_LOCK = new Object();
+    private static Path filterFile;
     private final String executable;
 
     public Pandoc(String executable) { this.executable = executable; }
@@ -32,10 +37,25 @@ public final class Pandoc {
 
     public String toMarkdown(Path file, String format) { return convert(null, file, format); }
 
+    private static Path luaFilter() throws IOException {
+        synchronized (FILTER_LOCK) {
+            if (filterFile != null && Files.isRegularFile(filterFile)) { return filterFile; }
+            Path temp = Files.createTempFile("mail-mcp-pandoc-", ".lua");
+            temp.toFile().deleteOnExit();
+            try (var in = Pandoc.class.getResourceAsStream(FILTER_RESOURCE)) {
+                if (in == null) { throw new IOException("Missing resource " + FILTER_RESOURCE); }
+                Files.copy(in, temp, StandardCopyOption.REPLACE_EXISTING);
+            }
+            filterFile = temp;
+            return temp;
+        }
+    }
+
     private String convert(String text, Path file, String format) {
         try {
-            var command = new ArrayList<>(List.of(executable, "--sandbox", "-f", format, "-t", "gfm",
-                    "--wrap=none", "--eol=lf"));
+            String inputFormat = "html".equals(format) ? "html-native_divs-native_spans" : format;
+            var command = new ArrayList<>(List.of(executable, "--sandbox", "-f", inputFormat, "-t", "gfm-raw_html",
+                    "--lua-filter=" + luaFilter().toAbsolutePath(), "--wrap=none", "--eol=lf"));
             if (file != null) { command.add(file.toAbsolutePath().toString()); }
             var process = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
             IOException writeFailure = null;

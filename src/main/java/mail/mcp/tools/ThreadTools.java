@@ -63,8 +63,7 @@ public class ThreadTools {
             try (var reader = MailIndexReader.open(definition.connectionDir()).orElseThrow(() ->
                     new IllegalArgumentException("Message is not indexed; use listMessages"))) {
                 if (!reader.current()) {
-                    throw new IllegalStateException("The index was built by an older version; " +
-                            "run 'mail-reindex <connection>' in a terminal or start a sync to rebuild it");
+                    throw MailIndexReader.olderIndex(definition.name());
                 }
                 var page = reader.thread(key, position, size);
                 var messages = page.cards().stream().map(c -> new ThreadMessageInfo(c.key(), c.folderKey(),

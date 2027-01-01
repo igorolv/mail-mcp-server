@@ -224,7 +224,9 @@ distinguish it from `any` content matches, and identify dates as MIME-header dat
 guidance maps the connection, hit key and `snippetAttachmentFile` to `getMessage`/`getAttachment`,
 uses `snippetChunk` to open a passage and explains that matching copies
 are grouped before counting and paging.
-An old schema raises `IllegalStateException` with:
+An old schema raises `IllegalStateException` consistently across all index-reading tools
+(`listFolders`, `listMessages`, `getMessage`, `getAttachment`, `getThread`, `search`,
+`summarizeSenders`) with the actual connection name:
 `The index was built by an older version; run 'mail-reindex <connection>' in a terminal or start a sync to rebuild it`.
 Use offline `mail-reindex` or a requested sync to rebuild from disk.
 

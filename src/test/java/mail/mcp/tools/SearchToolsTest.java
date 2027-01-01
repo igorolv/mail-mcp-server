@@ -250,7 +250,7 @@ class SearchToolsTest {
         assertThatThrownBy(() -> tools.search("local", "word", null, null, null, null))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("The index was built by an older version; " +
-                        "run 'mail-reindex <connection>' in a terminal or start a sync to rebuild it");
+                        "run 'mail-reindex local' in a terminal or start a sync to rebuild it");
     }
 
     @Test void missingIndexReturnsEmptyPage() {

@@ -56,6 +56,9 @@ public class MailTools {
             var definition = registry.definition(connection);
             var store = new MessageStore(definition.connectionDir(), mapper);
             try (var reader = MailIndexReader.open(definition.connectionDir()).orElse(null)) {
+                if (reader != null && !reader.current()) {
+                    throw MailIndexReader.olderIndex(definition.name());
+                }
                 var folders = store.folders().stream().map(f -> new FolderInfo(f.key(), redactor.text(f.path()),
                         reader == null ? 0 : reader.count(f.key()), f.cursor() != null)).toList();
                 ToolLogger.completed(log, "listFolders", start);
@@ -106,8 +109,7 @@ public class MailTools {
             }
             try (var reader = MailIndexReader.open(definition.connectionDir()).orElse(null)) {
                 if (reader != null && !reader.current()) {
-                    throw new IllegalStateException("The index was built by an older version; " +
-                            "run 'mail-reindex <connection>' in a terminal or start a sync to rebuild it");
+                    throw MailIndexReader.olderIndex(definition.name());
                 }
                 var page = reader == null ? null : reader.cards(folder, position, size, range);
                 int total = page == null ? 0 : page.total();
@@ -149,7 +151,7 @@ public class MailTools {
             var store = new MessageStore(definition.connectionDir(), mapper);
             var directory = store.messageDir(key).toAbsolutePath();
             final GetMessageResult result;
-            try (var reader = openIndex(definition.connectionDir())) {
+            try (var reader = openIndex(definition.connectionDir(), definition.name())) {
                 var entry = reader.entry(key);
                 var card = entry.card();
                 var catalog = entry.catalog();
@@ -199,7 +201,7 @@ public class MailTools {
             var store = new MessageStore(definition.connectionDir(), mapper);
             var directory = store.messageDir(key).toAbsolutePath();
             final GetAttachmentResult result;
-            try (var reader = openIndex(definition.connectionDir())) {
+            try (var reader = openIndex(definition.connectionDir(), definition.name())) {
                 var catalog = reader.entry(key).catalog();
                 if (catalog.message() == null) { throw new IllegalArgumentException("Attachment list is unavailable"); }
                 var attachment = catalog.message().attachments().stream().filter(a -> a.file().equals(file)).findFirst()
@@ -218,11 +220,11 @@ public class MailTools {
         }
     }
 
-    private static MailIndexReader openIndex(java.nio.file.Path directory) {
+    private static MailIndexReader openIndex(java.nio.file.Path directory, String connection) {
         var reader = MailIndexReader.open(directory).orElseThrow(() -> new IllegalArgumentException("Unknown message key"));
         if (reader.current()) { return reader; }
         reader.close();
-        throw new IllegalStateException("The index was built by an older version; run 'mail-reindex <connection>' or start a sync");
+        throw MailIndexReader.olderIndex(connection);
     }
 
     private List<String> display(List<Address> addresses) {

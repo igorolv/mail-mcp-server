@@ -69,6 +69,20 @@ class MailToolsTest {
         assertThat(tools.getMessage("local", keys.get(1), null).labels()).isNull();
     }
 
+    @Test void oldIndexIsRejectedConsistentlyAcrossMailTools() throws Exception {
+        String key = keys.getFirst();
+        try (var directory = org.apache.lucene.store.FSDirectory.open(dir.resolve("index"));
+             var writer = new org.apache.lucene.index.IndexWriter(directory, new org.apache.lucene.index.IndexWriterConfig())) {
+            writer.setLiveCommitData(java.util.Map.of("schema", "5").entrySet());
+            writer.commit();
+        }
+        String expected = "The index was built by an older version; run 'mail-reindex local' in a terminal or start a sync to rebuild it";
+        assertThatThrownBy(() -> tools.listFolders("local")).isInstanceOf(IllegalStateException.class).hasMessage(expected);
+        assertThatThrownBy(() -> tools.listMessages("local", "f1", null, null)).isInstanceOf(IllegalStateException.class).hasMessage(expected);
+        assertThatThrownBy(() -> tools.getMessage("local", key, null)).isInstanceOf(IllegalStateException.class).hasMessage(expected);
+        assertThatThrownBy(() -> tools.getAttachment("local", key, "1__part", null)).isInstanceOf(IllegalStateException.class).hasMessage(expected);
+    }
+
     @Test void readsChunksAndPreservesOriginalPaths() throws Exception {
         String key = keys.getFirst();
         var meta = store.readMeta(key).orElseThrow();

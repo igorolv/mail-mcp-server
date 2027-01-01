@@ -128,7 +128,7 @@ class ThreadToolsTest {
             writer.commit();
         }
         assertThatThrownBy(() -> tools.getThread("local", key, null, null)).isInstanceOf(IllegalStateException.class)
-                .hasMessage("The index was built by an older version; run 'mail-reindex <connection>' in a terminal or start a sync to rebuild it");
+                .hasMessage("The index was built by an older version; run 'mail-reindex local' in a terminal or start a sync to rebuild it");
     }
 
     @Test void threadUsesOneConnectionAndCommittedLocalDataOnly() {

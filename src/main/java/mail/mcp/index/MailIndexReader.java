@@ -104,6 +104,12 @@ public final class MailIndexReader implements AutoCloseable {
         catch (IOException e) { throw new UncheckedIOException(e); }
     }
 
+    /** Consistent error raised by reading tools when an existing index predates the current schema. */
+    public static IllegalStateException olderIndex(String connection) {
+        return new IllegalStateException("The index was built by an older version; run 'mail-reindex "
+                + connection + "' in a terminal or start a sync to rebuild it");
+    }
+
     /** Committed vector version, or null for a lexical index. */
     public String vectorVersion() {
         try { return reader.getIndexCommit().getUserData().get(MailIndex.VECTOR_VERSION); }

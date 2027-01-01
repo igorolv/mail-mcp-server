@@ -149,8 +149,14 @@ a mailbox.
 Each body or attachment conversion through pandoc starts one process:
 
 ```text
-pandoc --sandbox -f <format> -t gfm --wrap=none --eol=lf [file]
+pandoc --sandbox -f <format> -t gfm-raw_html --lua-filter=<mail-markdown.lua> --wrap=none --eol=lf [file]
 ```
+
+For HTML inputs, `<format>` is `html-native_divs-native_spans` so layout `<div>`/`<span>`
+wrappers and attributes are dropped. The bundled Lua filter (`pandoc/mail-markdown.lua`, extracted
+once per process to a temporary file) unwraps complex or presentation tables into normal Markdown
+blocks while preserving flat multi-column data tables as GFM pipe tables, avoiding raw HTML blocks
+and `[TABLE]` placeholders.
 
 Stdin text and output are UTF-8, stderr is discarded, stdin is closed after writing. A nonzero exit
 has the fixed message `pandoc failed with exit code <n>`. I/O and interruption messages are
