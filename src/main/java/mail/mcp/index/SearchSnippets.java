@@ -11,6 +11,7 @@ import java.util.function.UnaryOperator;
 
 /** Highlights only the selected passage after paging and output filtering. */
 final class SearchSnippets {
+    static final int MAX_LEXICAL_CHARS = 400;
     private final Query query;
     private final UnaryOperator<String> outputText;
     private final UnifiedHighlighter renderer;
@@ -24,7 +25,67 @@ final class SearchSnippets {
     String render(String field, String raw) throws IOException {
         String text = outputText.apply(raw);
         if (text == null || text.isBlank()) { return null; }
-        return (String) renderer.highlightWithoutSearcher(field, query, text, 1);
+        String highlighted = (String) renderer.highlightWithoutSearcher(field, query, text, 1);
+        return highlighted == null ? null : trimHighlighted(highlighted, MAX_LEXICAL_CHARS);
+    }
+
+    /** Bounds oversized sentence-less passages (such as bullet lists) around the first highlight. */
+    static String trimHighlighted(String text, int maxChars) {
+        if (text.length() <= maxChars) { return text; }
+        int mark = text.indexOf("**");
+        int start = 0;
+        if (mark > maxChars / 3) {
+            start = Math.max(0, mark - maxChars / 3);
+            if (start < text.length() && Character.isLowSurrogate(text.charAt(start))) { start++; }
+            int space = nextWhitespace(text, start, mark);
+            if (space >= 0 && space + 1 <= mark) { start = space + 1; }
+        }
+        int end = Math.min(text.length(), start + maxChars);
+        int minEnd = start;
+        if (mark >= start) {
+            int close = text.indexOf("**", mark + 2);
+            if (close >= 0) {
+                minEnd = close + 2;
+                if (minEnd > end) { end = Math.min(text.length(), minEnd); }
+            }
+        }
+        if (end < text.length()) {
+            if (end > start && Character.isHighSurrogate(text.charAt(end - 1))) { end--; }
+            if (end > start && text.charAt(end - 1) == '*' && text.charAt(end) == '*') { end--; }
+            int unclosed = lastUnclosedMark(text, start, end);
+            if (unclosed >= minEnd) { end = unclosed; }
+            int prevSpace = lastWhitespace(text, minEnd, end);
+            if (prevSpace >= minEnd) { end = prevSpace; }
+        }
+        String slice = text.substring(start, end).strip();
+        return (start > 0 ? "…" : "") + slice + (end < text.length() ? "…" : "");
+    }
+
+    private static int nextWhitespace(String text, int from, int limit) {
+        for (int i = from; i < limit; i++) {
+            if (Character.isWhitespace(text.charAt(i))) { return i; }
+        }
+        return -1;
+    }
+
+    private static int lastWhitespace(String text, int from, int to) {
+        for (int i = to - 1; i > from; i--) {
+            if (Character.isWhitespace(text.charAt(i))) { return i; }
+        }
+        return -1;
+    }
+
+    private static int lastUnclosedMark(String text, int start, int end) {
+        boolean open = false;
+        int lastOpen = -1;
+        for (int i = start; i + 1 < end; i++) {
+            if (text.charAt(i) == '*' && text.charAt(i + 1) == '*') {
+                open = !open;
+                if (open) { lastOpen = i; }
+                i++;
+            }
+        }
+        return open ? lastOpen : -1;
     }
 
     /** Safe context for a semantically found passage, without invented highlights. */

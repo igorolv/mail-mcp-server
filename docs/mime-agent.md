@@ -23,7 +23,7 @@ once at class initialization.
 
 Headers come from Jakarta Mail getters, including decoded personal names. An address header
 that throws becomes an empty list. Addresses are mapped directly; a group remains a group
-address. The date is null when absent or invalid. References are split on whitespace.
+address. The date is null when absent or invalid. References are split on whitespace and commas.
 `MailMessage` copies all lists and normalizes null lists to empty lists. Headers are not
 written into metadata or another JSON file.
 

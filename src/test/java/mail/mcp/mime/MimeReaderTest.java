@@ -203,6 +203,19 @@ class MimeReaderTest {
         assertThat(temp.resolve("attachments")).doesNotExist();
     }
 
+    @Test void referencesSplitOnCommasAndWhitespace() throws Exception {
+        Path eml = temp.resolve("comma-refs.eml");
+        Files.writeString(eml, """
+                Subject: Exchange thread
+                References: <a@example.com>,<b@example.com> <c@example.com>, <d@example.com>
+
+                Body
+                """.replace("\n", "\r\n"));
+        var result = MimeReader.read(eml, temp.resolve("attachments"));
+        assertThat(result.message().references()).containsExactly(
+                "<a@example.com>", "<b@example.com>", "<c@example.com>", "<d@example.com>");
+    }
+
     @Test void directionalHebrewLabelsDecodeWithTheirBaseCharset() throws Exception {
         // "שלום" in ISO-8859-8 is F9 EC E5 ED; base64 +ezl7Q==.
         Path eml = temp.resolve("hebrew.eml");

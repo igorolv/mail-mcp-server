@@ -74,7 +74,8 @@ public final class MimeReader {
                     date == null ? null : date.toInstant(), mime.getMessageID(),
                     firstHeader(mime, "In-Reply-To"),
                     references == null || references.isBlank() ? List.of()
-                            : List.of(references.trim().split("\\s+")), walk.attachments);
+                            : Arrays.stream(references.trim().split("[\\s,]+"))
+                                    .filter(s -> !s.isEmpty()).toList(), walk.attachments);
             return new ParsedMessage(message, body,
                     walk.plain == null && walk.html != null);
         }

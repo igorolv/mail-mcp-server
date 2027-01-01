@@ -752,4 +752,20 @@ class MailIndexReaderTest {
             }
         }
     }
+
+    @Test void oversizedSentenceLessLexicalSnippetIsBoundedAroundHighlight() {
+        String prefix = "* Field: alpha beta gamma delta epsilon zeta eta theta\n".repeat(12);
+        String suffix = "* Tail: omega psi chi phi upsilon tau sigma rho pi omicron\n".repeat(12);
+        String body = prefix + "* Status: Needle found here\n" + suffix;
+        try (var writer = MailIndex.openWriter(dir)) {
+            putCopy(writer, "list", "f1", Instant.parse("2026-10-26T00:00:00Z"),
+                    "<list@example.com>", "s@example.com", "List", body);
+            writer.commit();
+        }
+        try (var reader = MailIndexReader.open(dir).orElseThrow()) {
+            String snippet = reader.search("Needle", SearchField.BODY, null, 0, 10).hits().getFirst().snippet();
+            assertThat(snippet).contains("**Needle**").startsWith("…").endsWith("…");
+            assertThat(snippet.length()).isLessThanOrEqualTo(SearchSnippets.MAX_LEXICAL_CHARS + 16);
+        }
+    }
 }
