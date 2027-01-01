@@ -60,6 +60,41 @@ public class PandocTest {
                 .contains("| Name", "| Apple").doesNotContain("<table", "[TABLE]");
     }
 
+    @Test void htmlCleanupDropsHiddenPreheadersTrackersEmptyLinksAndFillers() {
+        assumeTrue(pandocAvailable());
+        var pandoc = Pandoc.locate("pandoc");
+        String markdown = pandoc.htmlToMarkdown("""
+                <html><body>
+                <div style="display: none !important;">HIDDEN_PREHEADER</div>
+                <span style="visibility: hidden;">HIDDEN_SPAN</span>
+                <div style="max-height: 0px; opacity: 0;">HIDDEN_OPACITY</div>
+                <p>&#8199;&#65279;&#847;&zwnj;&nbsp;&nbsp;&nbsp;&nbsp;</p>
+                <p><a href="https://track.example.com/click"><img src="https://track.example.com/spacer.gif" /></a></p>
+                <p><a href="https://example.com/home"><img src="cid:logo123@mail" width="175" alt="Brand" /></a></p>
+                <p><a href="https://example.com/order">View order</a> and <a href="#">Anchor text</a></p>
+                <p>Price: 10&nbsp;RUB</p>
+                <img src="http://track.example.com/open/abc123" width="1" height="1" alt="Tracker" />
+                <img src="cid:banner@mail" />
+                </body></html>
+                """);
+        assertThat(markdown)
+                .contains("[Brand](https://example.com/home)", "[View order](https://example.com/order)",
+                        "Anchor text", "Price: 10")
+                .doesNotContain("HIDDEN_PREHEADER", "HIDDEN_SPAN", "HIDDEN_OPACITY",
+                        "track.example.com", "cid:logo123", "cid:banner", "Tracker",
+                        "\u200B", "\u200C", "\u034F", "\uFEFF", "\u2007", "[](");
+    }
+
+    @Test void luaFiltersUseDeterministicCachedPaths() throws Exception {
+        var first = Pandoc.luaFilter("tables");
+        var second = Pandoc.luaFilter("tables");
+        var cleanup = Pandoc.luaFilter("html-cleanup");
+        assertThat(first).isEqualTo(second).isRegularFile();
+        assertThat(cleanup).isRegularFile();
+        assertThat(first.getFileName().toString()).matches("tables-[0-9a-f]{12}\\.lua");
+        assertThat(cleanup.getFileName().toString()).matches("html-cleanup-[0-9a-f]{12}\\.lua");
+    }
+
     @Test void sandboxRefusesLocalFiles() throws Exception {
         assumeTrue(pandocAvailable());
         var file = temp.resolve("private.txt");

@@ -149,14 +149,19 @@ a mailbox.
 Each body or attachment conversion through pandoc starts one process:
 
 ```text
-pandoc --sandbox -f <format> -t gfm-raw_html --lua-filter=<mail-markdown.lua> --wrap=none --eol=lf [file]
+pandoc --sandbox -f <format> -t gfm-raw_html [--lua-filter=<html-cleanup.lua>] --lua-filter=<tables.lua> --wrap=none --eol=lf [file]
 ```
 
-For HTML inputs, `<format>` is `html-native_divs-native_spans` so layout `<div>`/`<span>`
-wrappers and attributes are dropped. The bundled Lua filter (`pandoc/mail-markdown.lua`, extracted
-once per process to a temporary file) unwraps complex or presentation tables into normal Markdown
-blocks while preserving flat multi-column data tables as GFM pipe tables, avoiding raw HTML blocks
-and `[TABLE]` placeholders.
+Two bundled Lua filters under `src/main/resources/pandoc/` are extracted deterministically by
+content hash into `<java.io.tmpdir>/mail-mcp-server/pandoc/` and reused across processes:
+- `html-cleanup.lua` (HTML inputs only, run first): removes hidden elements (`display:none`,
+  `visibility:hidden`, `max-height:0` with `opacity:0`), unwraps visible `<div>`/`<span>`
+  containers, drops 1×1 tracking pixels and empty-alt images (keeping non-empty alt text without
+  `cid:`/CDN URLs), drops empty links and `#`/`javascript:` targets while preserving real links,
+  strips invisible preheader filler characters and repeated NBSP spacers, and drops empty blocks.
+- `tables.lua` (all formats): unwraps complex or presentation tables into normal Markdown blocks
+  while preserving flat multi-column data tables as GFM pipe tables, avoiding raw HTML blocks and
+  `[TABLE]` placeholders.
 
 Stdin text and output are UTF-8, stderr is discarded, stdin is closed after writing. A nonzero exit
 has the fixed message `pandoc failed with exit code <n>`. I/O and interruption messages are

@@ -1,6 +1,6 @@
--- Unwrap HTML layout tables into plain Markdown blocks while keeping flat
--- data tables as GFM pipe tables (with attributes stripped so -t gfm-raw_html
--- never emits raw HTML or [TABLE] placeholders).
+-- Unwrap complex or presentation tables into normal Markdown blocks while
+-- keeping flat multi-column data tables as GFM pipe tables (with attributes
+-- stripped so -t gfm-raw_html never emits raw HTML or [TABLE] placeholders).
 
 local function has_line_break(inlines)
   for _, item in ipairs(inlines) do
