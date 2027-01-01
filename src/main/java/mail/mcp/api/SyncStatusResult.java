@@ -39,5 +39,9 @@ public record SyncStatusResult(
         String error,
         @Schema(description = "True when the mailbox rejected the sign-in; sync works again only after the user fixes the " +
                 "credentials and runs mail-sync in a terminal.", requiredMode = Schema.RequiredMode.REQUIRED)
-        boolean signInRejected
+        boolean signInRejected,
+        @Schema(description = "Progress within the current phase (completed/total and unit: bytes, messages, or folders), " +
+                "when the phase has bounded work. Absent when finished, never run, or recorded by an older version.",
+                nullable = true, requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+        PhaseProgressInfo progress
 ) { }

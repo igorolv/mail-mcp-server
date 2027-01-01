@@ -33,7 +33,7 @@ This is guidance only; no tool enforces it.
 |---|---|---|
 | `listConnections` | None | Configured mailboxes in configuration order, capabilities and configuration errors; no credentials or source access. |
 | `sync` | Required `connection` | Immediate `started`, `alreadyRunning`, `lockedByOtherProcess` or `refused`, with explanation. Unknown/missing connection or unusable definition raises `IllegalArgumentException`. Missing pandoc raises `IllegalStateException`. |
-| `syncStatus` | Required `connection` | Current/last local run, `phase` reached, per-folder progress, summed downloaded/failed/removed counts, timestamps, error and `signInRejected`. No file means `never`, without a phase. |
+| `syncStatus` | Required `connection` | Current/last local run, `phase` reached, optional `progress` (`completed`/`total`/`unit`), per-folder progress, summed downloaded/failed/removed counts, timestamps, error and `signInRejected`. No file means `never`, without a phase. |
 | `listFolders` | Required `connection` | Stored folder keys and paths, committed catalog counts and `synced` (cursor exists), in stored order. No index means zero counts. |
 | `listMessages` | Required `connection`, `folder`; optional `offset`, `limit`, `since`, `until` | Folder cards sorted by descending date (undated last), then key; total, offset, optional nextOffset. Offset defaults to 0; limit to 50, capped at 200. Unknown folder is an error. |
 | `getMessage` | Required `connection`, `key`, optional `chunk` | Indexed headers, body passage, attachment descriptors with counts and available paths. Invalid or unknown key is an error. |
@@ -294,10 +294,15 @@ none of the downloaded/failed/removed counters. No reading tool initiates source
 
 `sync-status.json` is atomically replaced by `SyncRunner`, which runs only while its caller holds
 the connection's Lucene writer lock. Fields: `state` (running/completed/failed), `pid`,
-`startedAt`, optional `finishedAt`, ordered `folders`, optional `error`, `signInRejected`, and
+`startedAt`, optional `finishedAt`, ordered `folders`, optional `error`, `signInRejected`,
 `phase`: the `SyncPhase` id reached (`preparingModel` when vectors are enabled, `checkingLocal`,
 `signingIn`, `checkingFolders`, `applyingChanges`, `downloading`; stages and their output in
-[commands.md](commands.md#mail-sync)). A failed run keeps the phase where it stopped; status
+[commands.md](commands.md#mail-sync)), and optional `progress` (`completed`, `total`, `unit`:
+`bytes` while downloading built-in model files in `preparingModel`, `messages` while checking or
+reindexing saved messages in `checkingLocal` and while downloading messages in `downloading`,
+`folders` in `checkingFolders`; cleared on completion, retained on failure, null in older status
+files). Progress writes inside a phase are throttled to at most once every two seconds between
+commits and boundaries. A failed run keeps the phase where it stopped; status
 files written before phases read as null. `SyncRunner` writes the status and logs
 `Sync phase: <id>` at INFO before it tells its `SyncListener`; `mail-sync` prints listener events,
 the background run only collects folder progress.

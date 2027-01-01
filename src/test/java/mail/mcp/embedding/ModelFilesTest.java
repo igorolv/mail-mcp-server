@@ -99,6 +99,20 @@ public class ModelFilesTest {
             files.ensureForIndexing(spec, installed);
             assertThat(server.totalRequests()).isZero();
 
+            // Downloading reports byte progress and stays silent when already cached.
+            List<String> reported = new ArrayList<>();
+            Path progressDir = modelDir(temp.resolve("download-progress"));
+            files.ensureForIndexing(spec, progressDir, (done, total) -> reported.add(done + "/" + total));
+            long expectedTotal = MODEL.length + TOKENIZER.length;
+            assertThat(reported).containsExactly(
+                    "0/" + expectedTotal,
+                    MODEL.length + "/" + expectedTotal,
+                    expectedTotal + "/" + expectedTotal);
+            reported.clear();
+            files.ensureForIndexing(spec, progressDir, (done, total) -> reported.add(done + "/" + total));
+            assertThat(reported).isEmpty();
+            server.resetCounts();
+
             // A manual custom model has model.json and never downloads.
             Path customData = temp.resolve("custom");
             TestEmbeddings.install(customData, "manual-model", "manual-v1", 512, 2, 8);

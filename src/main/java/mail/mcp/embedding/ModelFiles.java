@@ -70,13 +70,27 @@ public final class ModelFiles {
         }
     }
 
+    /** Progress callback while downloading missing or corrupt built-in model files. */
+    @FunctionalInterface
+    public interface DownloadProgress {
+        void accept(long completedBytes, long totalBytes);
+    }
+
+    private static final long PROGRESS_STEP_BYTES = 1L << 20;
+
     /** Prepares files for an indexing operation; only built-in models are downloaded or repaired. */
     public void ensureForIndexing(ModelSpec spec, Path dir) {
+        ensureForIndexing(spec, dir, (completed, total) -> { });
+    }
+
+    /** Prepares files for an indexing operation, reporting downloaded bytes when fetching built-in files. */
+    public void ensureForIndexing(ModelSpec spec, Path dir, DownloadProgress progress) {
         if (!spec.builtIn()) {
             verifyCustom(spec, dir);
             return;
         }
         if (allPinnedValid(spec, dir)) { return; }
+        DownloadProgress listener = progress == null ? (completed, total) -> { } : progress;
         Path key = dir.toAbsolutePath().normalize();
         ReentrantLock jvmLock = JVM_LOCKS.computeIfAbsent(key, ignored -> new ReentrantLock());
         jvmLock.lock();
@@ -90,10 +104,18 @@ public final class ModelFiles {
             Path lockPath = dir.resolve(LOCK_FILE);
             try (FileChannel channel = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                  FileLock ignored = channel.lock()) {
-                for (var file : spec.files()) {
+                var missing = spec.files().stream()
+                        .filter(file -> problem(file, dir.resolve(file.localName())) != null)
+                        .toList();
+                if (missing.isEmpty()) { return; }
+                long totalBytes = missing.stream().mapToLong(ModelSpec.PinnedFile::size).sum();
+                listener.accept(0, totalBytes);
+                long downloadedBase = 0;
+                for (var file : missing) {
                     Path target = dir.resolve(file.localName());
-                    if (problem(file, target) == null) { continue; }
-                    downloadReplacement(spec, file, target);
+                    downloadReplacement(spec, file, target, downloadedBase, totalBytes, listener);
+                    downloadedBase += file.size();
+                    listener.accept(downloadedBase, totalBytes);
                 }
             } catch (IOException e) {
                 throw new ModelUnavailableException("Cannot prepare model '" + spec.id() + "' files in " + dir
@@ -147,7 +169,8 @@ public final class ModelFiles {
         }
     }
 
-    private void downloadReplacement(ModelSpec spec, ModelSpec.PinnedFile file, Path target) throws IOException {
+    private void downloadReplacement(ModelSpec spec, ModelSpec.PinnedFile file, Path target,
+                                     long downloadedBase, long totalBytes, DownloadProgress progress) throws IOException {
         String url = baseUrl + "/" + spec.repository() + "/resolve/" + spec.revision() + "/" + file.remotePath();
         Path temp = Files.createTempFile(target.getParent(), "." + target.getFileName() + ".", ".part");
         try {
@@ -165,6 +188,7 @@ public final class ModelFiles {
                 }
                 MessageDigest digest = digest();
                 long size = 0;
+                long lastReported = 0;
                 try (OutputStream out = Files.newOutputStream(temp,
                         StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
                     byte[] buffer = new byte[1 << 16];
@@ -177,6 +201,10 @@ public final class ModelFiles {
                         }
                         digest.update(buffer, 0, read);
                         out.write(buffer, 0, read);
+                        if (size - lastReported >= PROGRESS_STEP_BYTES) {
+                            lastReported = size;
+                            progress.accept(downloadedBase + size, totalBytes);
+                        }
                     }
                 }
                 String hash = HexFormat.of().formatHex(digest.digest());

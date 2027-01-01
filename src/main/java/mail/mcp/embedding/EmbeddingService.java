@@ -77,13 +77,18 @@ public final class EmbeddingService implements AutoCloseable {
 
     /** First use by an indexing path: prepare built-in files, then verify and load the session. */
     public void prepareIndexing() {
+        prepareIndexing((completed, total) -> { });
+    }
+
+    /** First use by an indexing path, reporting download progress when fetching built-in files. */
+    public void prepareIndexing(ModelFiles.DownloadProgress progress) {
         if (modelId == null) { return; }
         synchronized (loadLock) {
             if (closed) { throw new ModelUnavailableException("Embedding model service is closed"); }
             if (loaded != null) { return; }
             ModelSpec spec = spec();
             Path dir = files.modelDir(dataDir, modelId);
-            files.ensureForIndexing(spec, dir);
+            files.ensureForIndexing(spec, dir, progress);
             loadLocked(spec, dir);
         }
     }

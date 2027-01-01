@@ -581,6 +581,50 @@ class SyncRunnerTest {
         assertThat(events).containsExactly("preparingModel", "checkingLocal", "signingIn");
     }
 
+    @Test void phaseProgressTracksLocalRebuildAndDownloadsAndClearsOnCompletion() {
+        source.putFolder("inbox", "INBOX", "7", "1", "2", "3");
+        run();
+        // Rebuild from saved originals (as on a schema upgrade) while also downloading 2 new messages.
+        source.putFolder("inbox", "INBOX", "8", "1", "2", "3", "4", "5");
+        source.putFolder("archive", "Archive", "9");
+        List<mail.mcp.model.PhaseProgress> rebuildProgress = new ArrayList<>();
+        List<mail.mcp.model.PhaseProgress> folderCheckProgress = new ArrayList<>();
+        try (var index = MailIndex.openWriter(connectionDir, true)) {
+            new SyncRunner(store(), index, source, processor()).run(new SyncListener() {
+                @Override public void restored(int count) {
+                    var status = store().readSyncStatus().orElseThrow();
+                    assertThat(status.phase()).isEqualTo("checkingLocal");
+                    rebuildProgress.add(status.progress());
+                }
+                @Override public void changes(String path, int added, int removed) {
+                    var status = store().readSyncStatus().orElseThrow();
+                    assertThat(status.phase()).isEqualTo("checkingFolders");
+                    folderCheckProgress.add(status.progress());
+                }
+            });
+        }
+        assertThat(rebuildProgress).isNotEmpty();
+        assertThat(rebuildProgress.getFirst()).isEqualTo(new mail.mcp.model.PhaseProgress(0, 3, "messages"));
+        assertThat(rebuildProgress.getLast()).isEqualTo(new mail.mcp.model.PhaseProgress(3, 3, "messages"));
+        assertThat(folderCheckProgress).contains(new mail.mcp.model.PhaseProgress(0, 2, "folders"));
+        var done = store().readSyncStatus().orElseThrow();
+        assertThat(done.state()).isEqualTo("completed");
+        assertThat(done.progress()).isNull();
+    }
+
+    @Test void failedDownloadRetainsPhaseProgress() {
+        source.putFolder("inbox", "INBOX", "7", "1", "2");
+        source.failOnDownload(2);
+        try (var index = MailIndex.openWriter(connectionDir)) {
+            assertThatThrownBy(() -> new SyncRunner(store(), index, source, processor()).run(p -> { }))
+                    .isInstanceOf(ImapException.class);
+        }
+        var status = store().readSyncStatus().orElseThrow();
+        assertThat(status.state()).isEqualTo("failed");
+        assertThat(status.phase()).isEqualTo("downloading");
+        assertThat(status.progress()).isEqualTo(new mail.mcp.model.PhaseProgress(0, 2, "messages"));
+    }
+
     @Test void folderGoneDuringDownloadsIsSkippedAndTheNextRunRemovesItsMessages() {
         source.putFolder("inbox", "INBOX", "7", "1", "2", "3");
         source.putFolder("archive", "Archive", "9", "4");

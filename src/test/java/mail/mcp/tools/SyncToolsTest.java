@@ -89,4 +89,24 @@ class SyncToolsTest {
         assertThat(folders.get(1).reset()).isTrue();
     }
 
+    @Test void syncStatusExposesPhaseProgressAndReadsLegacyFilesWithoutIt() throws Exception {
+        var store = new MessageStore(dir, new JsonConfig().mailMcpObjectMapper());
+        store.writeSyncStatus(new SyncStatus("running", ProcessHandle.current().pid(), Instant.now(), null,
+                List.of(), null, false, "checkingLocal",
+                new mail.mcp.model.PhaseProgress(1_200, 27_456, "messages")));
+        var result = tools().syncStatus("local");
+        assertThat(result.phase()).isEqualTo("checkingLocal");
+        assertThat(result.progress()).isEqualTo(new mail.mcp.api.PhaseProgressInfo(1_200, 27_456, "messages"));
+
+        java.nio.file.Files.writeString(dir.resolve(MessageStore.SYNC_STATUS_FILE), """
+                {"state":"completed","pid":1,"startedAt":"2026-10-31T00:00:00Z",
+                "finishedAt":"2026-10-31T00:01:00Z","folders":[],"error":null,
+                "signInRejected":false,"phase":"downloading"}
+                """);
+        var legacy = tools().syncStatus("local");
+        assertThat(legacy.state()).isEqualTo("completed");
+        assertThat(legacy.phase()).isEqualTo("downloading");
+        assertThat(legacy.progress()).isNull();
+    }
+
 }

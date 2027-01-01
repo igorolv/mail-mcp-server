@@ -11,6 +11,7 @@ import mail.mcp.model.LocalFolder;
 import mail.mcp.model.MessageFingerprint;
 import mail.mcp.model.MessageMeta;
 import mail.mcp.model.MessageState;
+import mail.mcp.model.PhaseProgress;
 import mail.mcp.model.SyncStatus;
 import mail.mcp.source.FolderChanges;
 import mail.mcp.source.FolderGoneException;
@@ -35,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
@@ -105,11 +107,12 @@ public final class SyncRunner {
             if (embeddings != null && embeddings.enabled()) {
                 report.phase(SyncPhase.PREPARING_MODEL);
                 listener.preparingModel();
-                embeddings.prepareIndexing();
+                embeddings.prepareIndexing((completed, total) ->
+                        report.phaseProgress(completed, total, "bytes", completed == 0 || completed == total));
             }
             report.phase(SyncPhase.CHECKING_LOCAL);
             synchronize(checkMetadata, report, embeddingRun);
-            report.write("completed", Instant.now(), null, false);
+            report.completed();
             if (embeddings != null && embeddings.enabled() && embeddingRun != null) {
                 logEmbedding(embeddingRun.stats());
                 listener.embeddingSummary(embeddingRun.stats());
@@ -138,7 +141,7 @@ public final class SyncRunner {
     public static EmbeddingStats restore(MessageStore store, MailIndex index, MessageProcessor processor,
                                         EmbeddingService embeddings, IntConsumer progress) {
         var run = embeddings == null ? null : embeddings.newIndexingRun();
-        var stats = restore(store, index, processor, run, count -> { }, progress, true);
+        var stats = restore(store, index, processor, run, count -> { }, progress, true, null);
         if (embeddings != null && embeddings.enabled()) { logEmbedding(stats); }
         return stats;
     }
@@ -149,15 +152,23 @@ public final class SyncRunner {
      */
     static void restore(MessageStore store, MailIndex index, MessageProcessor processor, IntConsumer checked,
                         IntConsumer progress, boolean checkMetadata) {
-        restore(store, index, processor, null, checked, progress, checkMetadata);
+        restore(store, index, processor, null, checked, progress, checkMetadata, null);
     }
 
     private static EmbeddingStats restore(MessageStore store, MailIndex index, MessageProcessor processor,
                                           EmbeddingService.IndexingRun embeddingRun, IntConsumer checked,
-                                          IntConsumer progress, boolean checkMetadata) {
+                                          IntConsumer progress, boolean checkMetadata, Report report) {
         int count = 0;
         var changed = new HashSet<String>();
-        for (String key : index.reconcile(store, checkMetadata, checked, changed)) {
+        List<String> keys = index.reconcile(store, checkMetadata, (done, total) -> {
+            if (done > 0) { checked.accept(done); }
+            if (report != null) {
+                report.phaseProgress(done, total, "messages", done == 0 || done == total || done % 1_000 == 0);
+            }
+        }, changed);
+        int total = keys.size();
+        if (report != null && total > 0) { report.phaseProgress(0, total, "messages", true); }
+        for (String key : keys) {
             var meta = store.readMeta(key).orElseThrow();
             if (changed.contains(key)) {
                 index.updateMetadata(meta);
@@ -170,7 +181,9 @@ public final class SyncRunner {
                 put(index, processed, embeddingRun);
             }
             count++;
-            if (processor.options().commitDue(count)) { index.commit(); }
+            boolean committed = processor.options().commitDue(count);
+            if (committed) { index.commit(); }
+            if (report != null) { report.phaseProgress(count, total, "messages", committed || count == total); }
             progress.accept(count);
         }
         index.commit();
@@ -190,7 +203,7 @@ public final class SyncRunner {
         var listener = report.listener;
         Consumer<FolderProgress> progress = report::progress;
         listener.checkingLocal(checkMetadata);
-        restore(store, index, processor, embeddingRun, listener::checked, listener::restored, checkMetadata);
+        restore(store, index, processor, embeddingRun, listener::checked, listener::restored, checkMetadata, report);
         var local = store.folders();
         report.phase(SyncPhase.SIGNING_IN);
         listener.signingIn();
@@ -228,6 +241,7 @@ public final class SyncRunner {
         }
         // Folders the server lost after listing them: skipped with their old cursors (FolderGoneException).
         var goneFolders = new ArrayList<LocalFolder>();
+        if (!folders.isEmpty()) { report.phaseProgress(0, folders.size(), "folders", true); }
         for (int i = 0; i < folders.size(); i++) {
             var folder = folders.get(i);
             var refs = index.folderRefs(folder.key());
@@ -239,6 +253,7 @@ public final class SyncRunner {
                         : source.metadata(remote.get(i), changes.cursor(), changes.added());
             } catch (FolderGoneException e) {
                 goneFolders.add(folder);
+                report.phaseProgress(i + 1, folders.size(), "folders", true);
                 continue;
             }
             Set<String> removed = changes.reset() ? Set.copyOf(refs.keySet()) : Set.copyOf(changes.removed());
@@ -255,6 +270,7 @@ public final class SyncRunner {
             int gone = (int) removed.stream().filter(refs::containsKey).count();
             if (added > 0 || gone > 0) { listener.changes(folder.path(), added, gone); }
             plans.add(new FolderPlan(folder, remote.get(i), changes, refs, removed, Map.copyOf(info)));
+            report.phaseProgress(i + 1, folders.size(), "folders", true);
         }
         report.phase(SyncPhase.APPLYING_CHANGES);
         listener.applyingChanges();
@@ -315,6 +331,16 @@ public final class SyncRunner {
         goneFolders.forEach(folder -> completed.add(new FolderProgress(folder.path(), 0, 0, 0, false, true, false, true)));
         var goneKeys = new HashSet<String>();
         goneFolders.forEach(folder -> goneKeys.add(folder.key()));
+        int totalToDownload = 0;
+        for (var plan : plans) {
+            String prefix = plan.folder().key() + "/";
+            totalToDownload += (int) plan.changes().added().stream().distinct()
+                    .filter(ref -> (!plan.refs().containsKey(ref) || plan.removed().contains(ref))
+                            && !matches.containsKey(prefix + ref))
+                    .count();
+        }
+        int processedDownloads = 0;
+        if (totalToDownload > 0) { report.phaseProgress(0, totalToDownload, "messages", true); }
         for (var plan : plans) {
             var folder = plan.folder();
             var changes = plan.changes();
@@ -328,6 +354,9 @@ public final class SyncRunner {
             int downloaded = 0;
             int failed = 0;
             var currentRefs = index.folderRefs(folder.key());
+            int pendingInFolder = (int) changes.added().stream().distinct()
+                    .filter(ref -> !currentRefs.containsKey(ref)).count();
+            int doneInFolder = 0;
             boolean gone = false;
             for (String ref : changes.added()) {
                 // Current local refs, not merely old cursors, make interrupted runs idempotent.
@@ -349,6 +378,8 @@ public final class SyncRunner {
                     store.delete(key);
                     goneKeys.add(folder.key());
                     gone = true;
+                    totalToDownload = Math.max(processedDownloads, totalToDownload - (pendingInFolder - doneInFolder));
+                    if (totalToDownload > 0) { report.phaseProgress(processedDownloads, totalToDownload, "messages", true); }
                     break;
                 }
                 MessageMeta meta = downloadedMeta;
@@ -360,10 +391,16 @@ public final class SyncRunner {
                 currentRefs.put(ref, key);
                 if (processed.meta().state() == MessageState.CONVERTED) { downloaded++; }
                 else { failed++; }
+                doneInFolder++;
+                processedDownloads++;
                 if (processor.options().commitDue(downloaded + failed)) {
                     index.commit();
+                    report.setPhaseProgress(processedDownloads, totalToDownload, "messages");
                     progress.accept(new FolderProgress(folder.path(), downloaded, failed, removed,
                             changes.reset(), false, changes.rescanned()));
+                } else {
+                    report.phaseProgress(processedDownloads, totalToDownload, "messages",
+                            processedDownloads == totalToDownload);
                 }
             }
             index.commit();
@@ -534,20 +571,23 @@ public final class SyncRunner {
     private record FolderPlan(LocalFolder folder, RemoteFolder remote, FolderChanges changes,
                               Map<String, String> refs, Set<String> removed, Map<String, RemoteMessageInfo> info) { }
 
-    /** sync-status.json of this run: the phase reached and folder progress in first-appearance order. */
+    /** sync-status.json of this run: the phase reached, phase counters and folder progress in first-appearance order. */
     private final class Report {
+        private static final long PROGRESS_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(2);
         private final SyncListener listener;
         private final Instant startedAt = Instant.now();
         private final long pid = ProcessHandle.current().pid();
         private final Map<String, FolderProgress> folders = new LinkedHashMap<>();
         private SyncPhase phase = SyncPhase.CHECKING_LOCAL;
+        private PhaseProgress progress;
+        private long lastProgressWriteNanos;
 
         private Report(SyncListener listener) { this.listener = listener; }
 
         private void write(String state, Instant finishedAt, String error, boolean signInRejected) {
             try {
                 store.writeSyncStatus(new SyncStatus(state, pid, startedAt, finishedAt,
-                        List.copyOf(folders.values()), error, signInRejected, phase.id()));
+                        List.copyOf(folders.values()), error, signInRejected, phase.id(), progress));
             } catch (RuntimeException e) {
                 // The status file is diagnostic: a locked or unwritable file must not stop the run.
                 log.warn("Could not write sync-status.json (state {})", state, e);
@@ -556,7 +596,26 @@ public final class SyncRunner {
 
         private void phase(SyncPhase next) {
             phase = next;
+            progress = null;
+            lastProgressWriteNanos = 0;
             log.info("Sync phase: {}", next.id());
+            write("running", null, null, false);
+        }
+
+        private void setPhaseProgress(long completed, long total, String unit) {
+            if (total <= 0) { return; }
+            progress = new PhaseProgress(Math.min(Math.max(0, completed), total), total, unit);
+            lastProgressWriteNanos = System.nanoTime();
+        }
+
+        private void phaseProgress(long completed, long total, String unit, boolean force) {
+            if (total <= 0) { return; }
+            long now = System.nanoTime();
+            if (!force && lastProgressWriteNanos != 0 && now - lastProgressWriteNanos < PROGRESS_INTERVAL_NANOS) {
+                return;
+            }
+            progress = new PhaseProgress(Math.min(Math.max(0, completed), total), total, unit);
+            lastProgressWriteNanos = now;
             write("running", null, null, false);
         }
 
@@ -564,6 +623,11 @@ public final class SyncRunner {
             folders.put(progress.path(), progress);
             write("running", null, null, false);
             listener.progress(progress);
+        }
+
+        private void completed() {
+            progress = null;
+            write("completed", Instant.now(), null, false);
         }
     }
 }

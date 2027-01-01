@@ -442,13 +442,19 @@ public final class MailIndex implements AutoCloseable {
         return reconcile(store, checkMetadata, count -> { });
     }
 
+    /** Progress of a bounded scan inside reconciliation. */
+    @FunctionalInterface
+    public interface ReconcileProgress {
+        void accept(int completed, int total);
+    }
+
     /** @param checked running count of documents compared with their meta.json; called only when checkMetadata is true */
     public List<String> reconcile(MessageStore store, boolean checkMetadata, IntConsumer checked) {
-        return reconcile(store, checkMetadata, checked, new HashSet<>());
+        return reconcile(store, checkMetadata, (done, total) -> { if (done > 0) { checked.accept(done); } }, new HashSet<>());
     }
 
     /** Existing entries needing metadata replacement are also collected in changedKeys. */
-    public List<String> reconcile(MessageStore store, boolean checkMetadata, IntConsumer checked, Set<String> changedKeys) {
+    public List<String> reconcile(MessageStore store, boolean checkMetadata, ReconcileProgress checked, Set<String> changedKeys) {
         Set<String> diskKeys = new HashSet<>(store.keys());
         if (!checkMetadata) {
             Set<String> indexedKeys = keys();
@@ -466,7 +472,9 @@ public final class MailIndex implements AutoCloseable {
         Set<String> indexedKeys = new HashSet<>();
         try (var reader = DirectoryReader.open(writer)) {
             var searcher = new IndexSearcher(reader);
-            for (var hit : searcher.search(MESSAGES, Math.max(1, searcher.count(MESSAGES))).scoreDocs) {
+            int totalIndexed = searcher.count(MESSAGES);
+            if (totalIndexed > 0) { checked.accept(0, totalIndexed); }
+            for (var hit : searcher.search(MESSAGES, Math.max(1, totalIndexed)).scoreDocs) {
                 var document = searcher.storedFields().document(hit.doc);
                 String key = document.get("key");
                 indexedKeys.add(key);
@@ -479,7 +487,7 @@ public final class MailIndex implements AutoCloseable {
                             || !java.util.Objects.equals(labels(meta), document.get("labels"))
                             || !java.util.Objects.equals(meta.stableId(), document.get("stableId"))) { changedKeys.add(key); }
                 }
-                checked.accept(indexedKeys.size());
+                checked.accept(indexedKeys.size(), totalIndexed);
             }
         } catch (IOException e) { throw new UncheckedIOException(e); }
         for (String key : indexedKeys) {
